@@ -14,6 +14,18 @@
 - 指令去重日志、重连补载、事件溢出后的完整状态同步。
 - 移动端布局、PWA、隐私摘要 Web Push；推送需要浏览器支持和用户授权。
 
+## 从网页连接新电脑
+
+在新电脑登录栖站，进入 `/codex/?connect=1` 或点击 **连接新电脑**：
+
+1. 使用原有手机验证器解锁控制，选择 Windows x64、WSL/Linux x64 或 Linux ARM64，填写设备名称。
+2. 下载自动填好站点地址和配对信息的 ZIP。整个包解压后，Windows 双击 `install.cmd`；WSL/Linux 在解压目录运行 `bash ./install.sh`。
+3. 在本机选择允许访问的项目目录。网页会自动区分已绑定、连接程序在线和 Codex 就绪，无需刷新。
+
+安装包只携带 **10 分钟有效、单次使用**的配对凭据，不能转发；不包含站点密码、TOTP 种子或长期设备令牌。取消或重新下载会使旧包失效。安装器不会覆盖已有配对配置，也不会关闭或重启 Codex。Windows 桌面仍需等待任务完成后，由用户通过创建的快捷方式重新打开。Windows 和 WSL 需分别绑定。
+
+Windows 程序未作商业签名；请验证下载来源，无需关闭系统安全防护。连接电脑之前需自行安装并登录 Codex。当前网页包支持上述三个平台，未提供 macOS 或 Windows ARM 安装包。
+
 ## 接入边界
 
 WSL 默认连接现有 `~/.codex/app-server-control/app-server-control.sock`，不会另起后台冒充原会话。Windows 当前桌面版以私有 stdio 启动 Codex，无法直接附加；`desktop-bridge` 保留桌面启动参数，把**下一次启动**的同一个后台转换为带认证的 loopback WebSocket，并保持原来的 stdio 界面。桌面与网页因此连接同一实例。

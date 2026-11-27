@@ -23,6 +23,7 @@ import "animal-island-ui/style";
 import "./style.css";
 import { api, rpc, Obj } from "./api";
 import { Markdown } from "./markdown";
+import { DeviceSetup } from "./device-setup";
 const status = (s: any) =>
   (
     ({
@@ -231,6 +232,9 @@ function App() {
     [cursor, setCursor] = useState<string | null>(null),
     [listCursor, setListCursor] = useState<string | null>(null);
   const [pushKey, setPushKey] = useState("");
+  const [setup, setSetup] = useState(
+    new URLSearchParams(location.search).has("connect"),
+  );
   const [control, setControl] = useState(false),
     [code, setCode] = useState(""),
     [error, setError] = useState(""),
@@ -249,8 +253,6 @@ function App() {
     [pending, setPending] = useState<Obj[]>([]),
     [queue, setQueue] = useState<Obj[]>([]),
     [sendMode, setSendMode] = useState("steer"),
-    [name, setName] = useState("我的电脑"),
-    [pairCode, setPairCode] = useState(""),
     [notice, setNotice] = useState<string[]>([]),
     [follow, setFollow] = useState(true);
   const threadRef = useRef<Obj | null>(null),
@@ -474,6 +476,9 @@ function App() {
         setConnected(false);
         if (/登录/.test(e.message)) {
           setControl(false);
+          setSetup(false);
+          setSettings(false);
+          setDevices([]);
           setThreads([]);
           setTurns([]);
           setPending([]);
@@ -560,6 +565,9 @@ function App() {
           <Button icon={<LockIcon />} onClick={() => setSettings(true)}>
             {control ? "控制已解锁" : "只读模式"}
           </Button>
+          <Button icon={<PlusIcon />} onClick={() => setSetup(true)}>
+            连接新电脑
+          </Button>
           <Button
             aria-label="设置"
             icon={<SettingsIcon />}
@@ -575,13 +583,25 @@ function App() {
           </Button>
         </div>
       )}
-      <div className="mobile-toolbar">
+      {setup && (
+        <DeviceSetup
+          control={control}
+          onUnlock={() => setSettings(true)}
+          onClose={() => setSetup(false)}
+          onSelect={(id) => {
+            setDevice(id);
+            setSetup(false);
+            void refreshDevices();
+          }}
+        />
+      )}
+      <div className="mobile-toolbar" hidden={setup}>
         <Button icon={<MenuIcon />} onClick={() => setSidebar(!sidebar)}>
           设备与会话
         </Button>
         <span>{thread?.name || "选择会话"}</span>
       </div>
-      <div className="workspace">
+      <div className="workspace" hidden={setup}>
         <aside className={"sidebar " + (sidebar ? "visible" : "")}>
           <Card>
             <div className="stack">
@@ -928,7 +948,7 @@ function App() {
               <p className="muted">
                 首次使用，请在设置中配对电脑。电脑需保持开机、联网。
               </p>
-              <Button onClick={() => setSettings(true)}>连接我的电脑</Button>
+              <Button onClick={() => setSetup(true)}>连接我的电脑</Button>
             </div>
           )}
         </section>
@@ -1020,32 +1040,18 @@ function App() {
               </Button>
             </>
           )}
-          <h3>配对电脑</h3>
-          <Input
-            aria-label="设备名称"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
+          <h3>连接与设备</h3>
+          <p>
+            在新电脑打开网页，下载安装包即可绑定，不需要手动填写服务器或密钥。
+          </p>
           <Button
-            disabled={!control}
-            onClick={() =>
-              action(async () => {
-                const p = await api("pair", { name });
-                setPairCode(p.code);
-              })
-            }
+            onClick={() => {
+              setSettings(false);
+              setSetup(true);
+            }}
           >
-            生成一次性配对码
+            下载连接程序
           </Button>
-          {pairCode && (
-            <>
-              <p>5 分钟内在电脑连接程序中输入；不要分享给别人。</p>
-              <pre>{pairCode}</pre>
-              <Button onClick={() => navigator.clipboard.writeText(pairCode)}>
-                复制配对码
-              </Button>
-            </>
-          )}
           {devices.map((x) => (
             <div className="row" key={x.device.id}>
               <span>

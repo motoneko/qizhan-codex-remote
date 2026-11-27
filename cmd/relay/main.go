@@ -57,6 +57,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	r.DownloadDir = env("QIZHAN_DOWNLOADS", "bin/installers")
 	s := &http.Server{Addr: env("QIZHAN_LISTEN", "127.0.0.1:8094"), Handler: r, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

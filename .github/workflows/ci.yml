@@ -18,6 +18,7 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: npm ci && npm run build
+      - run: go run ./cmd/package-clients --platforms windows-amd64,linux-amd64
       - run: npx playwright install --with-deps chromium
       - name: Browser integration through real relay and agent
         run: |
@@ -44,11 +45,14 @@ jobs:
       - run: go test ./...
       - run: go build -trimpath -o bin/qizhan-agent.exe ./cmd/agent
       - run: go build -trimpath -o bin/qizhan-desktop-bridge.exe ./cmd/desktop-bridge
+      - run: go run ./cmd/package-clients --platforms windows-amd64
+      - run: ./tests/windows-installer.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-agent
           path: |
             bin/*.exe
+            bin/installers/*.zip
             LICENSE
             THIRD_PARTY_NOTICES
             THIRD_PARTY_GO_LICENSES.txt
@@ -58,6 +62,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t qizhan-codex-remote:ci .
+      - name: Verify all three installer packages in the production image
+        run: |
+          docker create --name installer-files qizhan-codex-remote:ci
+          docker cp installer-files:/clients /tmp/qizhan-client-packages
+          docker rm installer-files
+          python3 tests/packages.py /tmp/qizhan-client-packages
       - name: Fail closed without credentials and run within resource limits
         run: |
           if docker run --rm --network none qizhan-codex-remote:ci; then exit 1; fi

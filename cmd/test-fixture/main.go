@@ -35,6 +35,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	r.DownloadDir = "bin/installers"
 	r.State.Devices["fixture-device"] = &bridge.Device{ID: "fixture-device", Name: "本机测试环境", TokenHash: bridge.Hash(strings.Repeat("t", 64))}
 	rs := httptest.NewServer(r)
 	defer rs.Close()
@@ -61,8 +62,16 @@ func main() {
 			http.SetCookie(w, &http.Cookie{Name: "test_session", Value: "", Path: "/", MaxAge: -1})
 			return
 		}
+		if req.URL.Path == "/codex/agent/enroll" || req.URL.Path == "/codex/agent/connect" {
+			r.ServeHTTP(w, req)
+			return
+		}
 		if c, e := req.Cookie("test_session"); e != nil || c.Value != "fixture" {
 			bridge.Fail(w, 401, "请先登录")
+			return
+		}
+		if req.URL.Path == "/test/codex-endpoint" {
+			bridge.JSON(w, 200, map[string]string{"endpoint": "ws" + strings.TrimPrefix(cs.URL, "http")})
 			return
 		}
 		session := bridge.Hash("fixture")

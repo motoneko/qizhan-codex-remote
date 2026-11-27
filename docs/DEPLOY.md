@@ -11,6 +11,16 @@
 
 保留旧镜像标签及两端配置备份；回滚只替换新服务镜像和对应 portal 版本，保留 data 卷、设备令牌及 TOTP 防重放状态。不回滚电脑端指令日志，否则可能破坏去重保障。
 
+## 网页安装包
+
+生产镜像会从同一份源码交叉构建 Windows x64、Linux x64、Linux ARM64 的连接程序，包含安装引导、MIT 和第三方许可，以及文件 SHA-256 清单。模板随镜像放在 `/clients`（`QIZHAN_DOWNLOADS`），不会把 GitHub 私有访问令牌交给浏览器。独立运行 relay 时先执行 `go run ./cmd/package-clients`，默认读取 `bin/installers`。
+
+`GET /codex/api/installers` 仅返回已登录用户可用的包信息；`POST /codex/api/install/download` 还要求有效 TOTP 控制授权与同源请求。服务端生成短期 `pairing.json`，浏览器校验整个 ZIP 的 SHA-256 后下载。配对状态绑定当前站点会话；下载模板和个性化安装包都不能通过静态目录绕过登录访问。个性化包不缓存、不提交至 GitHub、不用于 CI artifacts。
+
+Windows 安装器自动定位 Store 版 Codex，使用文件夹选择器收集项目范围，再创建 DPAPI 配置、当前用户启动任务（不可用时退回登录快捷方式）和 Codex 桥接启动快捷方式。它不执行桌面重启。WSL/Linux 使用普通用户的终端引导，优先用户级 systemd；WSL 无用户总线时建立 Windows 登录快捷方式。其他没有用户总线的 Linux 环境会明确提示下次登录需手动启动。
+
+安装包过期、取消或 relay 重启后，直接回页面重新下载。已经完成配对的设备不受短期安装包过期影响。已有配置需要由所有者撤销旧设备并处理本机配置后才能重新绑定，安装器不会静默替换设备身份。
+
 ## WSL / Linux 连接程序
 
 构建 `go build -o bin/qizhan-agent ./cmd/agent`。网页解锁控制后生成配对码，然后运行：
