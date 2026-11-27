@@ -40,9 +40,10 @@ type grant struct {
 	Expires int64
 }
 type pairing struct {
-	Hash    string
-	Name    string
-	Expires int64
+	Hash         string
+	Name         string
+	Expires      int64
+	Installation string
 }
 type lease struct {
 	Tab     string
@@ -54,6 +55,9 @@ type State struct {
 	LastTOTP      int64                           `json:"lastTOTP"`
 }
 type Relay struct {
+	downloadMu                               sync.Mutex
+	installations                            map[string]installation
+	DownloadDir                              string
 	mu                                       sync.Mutex
 	State                                    State
 	links                                    map[string]*link
@@ -245,6 +249,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.rpc(w, req, control)
 		return
 	}
+	if r.onboarding(w, req, p, session, control) {
+		return
+	}
 	if p == "/api/pair" && req.Method == "POST" && control {
 		var in struct {
 			Name string `json:"name"`
@@ -265,7 +272,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			Fail(w, 429, "待配对设备过多")
 			return
 		}
-		r.pairs[Hash(code)] = pairing{Hash(code), in.Name, r.now().Add(5 * time.Minute).Unix()}
+		r.pairs[Hash(code)] = pairing{Hash: Hash(code), Name: in.Name, Expires: r.now().Add(5 * time.Minute).Unix()}
 		r.mu.Unlock()
 		JSON(w, 200, map[string]any{"code": code, "expiresIn": 300})
 		return
@@ -377,7 +384,7 @@ func (r *Relay) enroll(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p, ok := r.pairs[Hash(in.Code)]
-	if !ok || p.Expires < r.now().Unix() {
+	if !ok || p.Expires <= r.now().Unix() {
 		Fail(w, 403, "配对码无效或已过期")
 		return
 	}
@@ -395,6 +402,10 @@ func (r *Relay) enroll(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	delete(r.pairs, Hash(in.Code))
+	if installation, ok := r.installations[p.Installation]; ok {
+		installation.Device = id
+		r.installations[p.Installation] = installation
+	}
 	JSON(w, 200, map[string]string{"id": id, "token": token})
 }
 func (r *Relay) agentConnect(w http.ResponseWriter, req *http.Request) {

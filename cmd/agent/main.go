@@ -25,6 +25,7 @@ func main() {
 	endpoint := fs.String("endpoint", "unix://"+filepath.Join(home, ".codex", "app-server-control", "app-server-control.sock"), "existing app-server endpoint")
 	endpointFile := fs.String("endpoint-file", "", "desktop bridge private endpoint file")
 	projects := fs.String("projects", "", "allowed project roots, separated by ;")
+	bundlePath := fs.String("bundle", "", "downloaded pairing.json; contains a short-lived one-time code")
 	command := "run"
 	if len(os.Args) > 1 {
 		command = os.Args[1]
@@ -42,12 +43,30 @@ func main() {
 		if *projects == "" {
 			log.Fatal("--projects is required")
 		}
+		pairCode := ""
+		if *bundlePath != "" {
+			if _, err := os.Stat(*path); !os.IsNotExist(err) {
+				log.Fatal("This computer is already configured; existing pairing was not changed.")
+			}
+			b, err := bridge.ReadPairingBundle(*bundlePath, time.Now())
+			if err != nil {
+				log.Fatal(err)
+			}
+			*relay, *name, pairCode = b.Relay, b.Name, b.Code
+		}
+		for _, root := range strings.Split(*projects, ";") {
+			if info, err := os.Stat(root); err != nil || !info.IsDir() {
+				log.Fatal("Project folder does not exist; pairing was not submitted.")
+			}
+		}
 		cfg = bridge.AgentConfig{Relay: *relay, Name: *name, Endpoint: *endpoint, EndpointFile: *endpointFile, Projects: strings.Split(*projects, ";"), Journal: filepath.Join(filepath.Dir(*path), "commands.json")}
-		fmt.Fprint(os.Stderr, "Paste the one-time pairing code: ")
-		code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if pairCode == "" {
+			fmt.Fprint(os.Stderr, "Paste the one-time pairing code: ")
+			pairCode, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if e := bridge.Enroll(ctx, *relay, strings.TrimSpace(code), &cfg); e != nil {
+		if e := bridge.Enroll(ctx, *relay, strings.TrimSpace(pairCode), &cfg); e != nil {
 			log.Fatal("pairing failed: ", e)
 		}
 		b, _ := json.MarshalIndent(cfg, "", "  ")

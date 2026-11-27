@@ -1,7 +1,11 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+let installerDirectory, installerAgent;
 const base = process.env.QIZHAN_TEST_URL || "http://127.0.0.1:8095";
 function totp() {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -78,6 +82,116 @@ try {
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
   await mkdir("test-results", { recursive: true });
+  await page.getByRole("button", { name: "连接新电脑", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "新设备名称" })
+    .fill("下载绑定测试电脑");
+  await page.getByRole("combobox", { name: "安装系统" }).click();
+  await page.getByRole("option").filter({ hasText: "Windows 10/11" }).click();
+  const canceledDownload = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "下载并绑定这台电脑", exact: true })
+    .click();
+  const canceled = await canceledDownload;
+  assert.equal(canceled.suggestedFilename(), "qizhan-windows-amd64-setup.zip");
+  await page.getByRole("button", { name: "取消本次绑定", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "安装包已过期或取消", exact: true })
+    .waitFor();
+  await page.getByRole("combobox", { name: "安装系统" }).click();
+  await page.getByRole("option").filter({ hasText: "WSL / Linux" }).click();
+  const packageDownload = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "重新下载安装包", exact: true })
+    .click();
+  const downloaded = await packageDownload;
+  assert.equal(downloaded.suggestedFilename(), "qizhan-linux-amd64-setup.zip");
+  installerDirectory = await mkdtemp(join(tmpdir(), "qizhan-browser-install-"));
+  const archive = join(installerDirectory, "client.zip");
+  await downloaded.saveAs(archive);
+  execFileSync("python3", [
+    "-c",
+    "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert all('/' not in n and '..' not in n for n in z.namelist()); z.extractall(sys.argv[2])",
+    archive,
+    installerDirectory,
+  ]);
+  const pairing = JSON.parse(
+    await readFile(join(installerDirectory, "pairing.json"), "utf8"),
+  );
+  assert.equal(pairing.relay, base);
+  assert.equal(pairing.name, "下载绑定测试电脑");
+  assert.equal(pairing.token, undefined);
+  assert.equal(pairing.code.length, 64);
+  const endpoint = (
+    await (await context.request.get(base + "/test/codex-endpoint")).json()
+  ).endpoint;
+  const executable = join(installerDirectory, "qizhan-agent"),
+    config = join(installerDirectory, "agent.json");
+  await chmod(executable, 0o755);
+  execFileSync(
+    executable,
+    [
+      "pair",
+      "--bundle",
+      join(installerDirectory, "pairing.json"),
+      "--config",
+      config,
+      "--projects",
+      installerDirectory,
+      "--endpoint",
+      endpoint,
+    ],
+    { stdio: "pipe" },
+  );
+  installerAgent = spawn(executable, ["run", "--config", config], {
+    stdio: "ignore",
+  });
+  await page
+    .getByRole("heading", { name: "连接完成，可以使用", exact: true })
+    .waitFor({ timeout: 30000 });
+  assert.equal(
+    (
+      await context.request.post(base + "/codex/agent/enroll", {
+        data: { code: pairing.code, info: { name: "replay" } },
+      })
+    ).status(),
+    403,
+  );
+  await page.screenshot({
+    path: "test-results/setup-desktop.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > innerWidth,
+    ),
+    false,
+  );
+  await page.screenshot({
+    path: "test-results/setup-mobile.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const deviceList = await (
+    await context.request.get(base + "/codex/api/devices")
+  ).json();
+  const added = deviceList.find((x) => x.device.name === "下载绑定测试电脑");
+  assert.ok(added);
+  await page.evaluate(async (id) => {
+    const r = await fetch("/codex/api/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device: id }),
+    });
+    if (!r.ok) throw new Error("Test device revocation failed");
+  }, added.device.id);
+  installerAgent.kill();
+  installerAgent = undefined;
+  await page.getByRole("button", { name: "返回会话", exact: true }).click();
+  console.log(
+    "PASS website download -> packaged native agent enrollment -> live connection status; cancellation, single-use code, mobile onboarding",
+  );
   await page.screenshot({ path: "test-results/desktop.png", fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(
@@ -104,5 +218,8 @@ try {
     "PASS real browser: authenticated relay + outbound agent + Codex fixture, TOTP, approval, Markdown, XSS, mobile layout, reconnect and logout",
   );
 } finally {
+  installerAgent?.kill();
+  if (installerDirectory)
+    await rm(installerDirectory, { recursive: true, force: true });
   await browser.close();
 }
