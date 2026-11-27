@@ -333,6 +333,7 @@ function App() {
     setImage("");
     setSidebar(false);
     if (hydrate) await history(t.id);
+    await syncPending();
   }
   async function syncPending() {
     const s = await rpc(device, "bridge/state");
@@ -463,8 +464,8 @@ function App() {
                   : "任务已结束，请查看结果",
               );
           }
-          if (reload && threadRef.current) {
-            await history(threadRef.current.id);
+          if (reload) {
+            if (threadRef.current) await history(threadRef.current.id);
             await syncPending();
           }
         }
