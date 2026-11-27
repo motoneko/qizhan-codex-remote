@@ -1,0 +1,63 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"github.com/motoneko/qizhan-codex-remote/internal/bridge"
+	"github.com/motoneko/qizhan-codex-remote/internal/testcodex"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func main() {
+	dir, e := os.MkdirTemp("", "qizhan-fixture-")
+	if e != nil {
+		log.Fatal(e)
+	}
+	defer os.RemoveAll(dir)
+	key := strings.Repeat("test-gateway", 5)
+	secret := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	origin := "http://127.0.0.1:8095"
+	r, e := bridge.NewRelay(filepath.Join(dir, "state.json"), origin, key, secret, "web/dist")
+	if e != nil {
+		log.Fatal(e)
+	}
+	r.State.Devices["fixture-device"] = &bridge.Device{ID: "fixture-device", Name: "本机测试环境", TokenHash: bridge.Hash(strings.Repeat("t", 64))}
+	rs := httptest.NewServer(r)
+	defer rs.Close()
+	cs := httptest.NewServer(testcodex.New(dir))
+	defer cs.Close()
+	a, e := bridge.NewAgent(bridge.AgentConfig{Relay: rs.URL, ID: "fixture-device", Token: strings.Repeat("t", 64), Name: "本机测试环境", Endpoint: "ws" + strings.TrimPrefix(cs.URL, "http"), Projects: []string{dir}, Journal: filepath.Join(dir, "journal")})
+	if e != nil {
+		log.Fatal(e)
+	}
+	go a.Run(context.Background())
+	fmt.Println("fixture ready on loopback 8095")
+	log.Fatal(http.ListenAndServe("127.0.0.1:8095", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/test/login" {
+			http.SetCookie(w, &http.Cookie{Name: "test_session", Value: "fixture", Path: "/", HttpOnly: true})
+			w.WriteHeader(204)
+			return
+		}
+		if req.URL.Path == "/test/logout" {
+			http.SetCookie(w, &http.Cookie{Name: "test_session", Value: "", Path: "/", MaxAge: -1})
+			return
+		}
+		if c, e := req.Cookie("test_session"); e != nil || c.Value != "fixture" {
+			bridge.Fail(w, 401, "请先登录")
+			return
+		}
+		session := bridge.Hash("fixture")
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set("X-Qizhan-Time", ts)
+		req.Header.Set("X-Qizhan-Session", session)
+		req.Header.Set("X-Qizhan-Signature", bridge.GatewaySignature(key, ts, session, req.Method, req.URL.RequestURI()))
+		r.ServeHTTP(w, req)
+	})))
+}

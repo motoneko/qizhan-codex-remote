@@ -1,0 +1,11 @@
+node_modules/
+web/dist/
+bin/
+.env*
+!.env.example
+*.local.json
+*.db
+playwright-report/
+test-results/
+private/
+data/

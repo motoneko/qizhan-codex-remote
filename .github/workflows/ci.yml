@@ -1,0 +1,66 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: npm ci && npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Browser integration through real relay and agent
+        run: |
+          go build -o /tmp/fixture ./cmd/test-fixture
+          /tmp/fixture &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8095/test/login; then break; fi
+            sleep 1
+          done
+          npm run test:browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-screenshots
+          path: test-results/
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: go build -trimpath -o bin/qizhan-agent.exe ./cmd/agent
+      - run: go build -trimpath -o bin/qizhan-desktop-bridge.exe ./cmd/desktop-bridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-agent
+          path: bin/*.exe
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t qizhan-codex-remote:ci .
+      - name: Fail closed without credentials and run within resource limits
+        run: |
+          if docker run --rm --network none qizhan-codex-remote:ci; then exit 1; fi
+          docker run -d --name relay-test --network none --memory 128m --cpus 0.5 --pids-limit 64 --read-only --tmpfs /data:uid=10001,gid=10001 -e QIZHAN_GATEWAY_KEY=ci-only-gateway-secret-0000000000000000000000000000000000000000000 -e QIZHAN_TOTP_SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP -e QIZHAN_ORIGIN=https://portal.test qizhan-codex-remote:ci
+          for i in $(seq 1 15); do
+            if docker exec relay-test /relay healthcheck; then exit 0; fi
+            sleep 1
+          done
+          docker logs relay-test
+          exit 1
