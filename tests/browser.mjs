@@ -82,12 +82,32 @@ try {
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
   await mkdir("test-results", { recursive: true });
+  // Reproduce a previously selected computer being offline before setup opens.
+  const unavailableList = async (route) => {
+    if (route.request().postDataJSON()?.rpc?.method === "thread/list") {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "现有测试设备暂时离线" }),
+      });
+    } else await route.continue();
+  };
+  await page.route("**/codex/api/rpc", unavailableList);
+  await page
+    .getByRole("textbox", { name: "搜索会话" })
+    .fill("offline-setup-check");
+  await page
+    .locator("main > .error")
+    .filter({ hasText: "现有测试设备暂时离线" })
+    .waitFor();
+  await page.unroute("**/codex/api/rpc", unavailableList);
   await page.getByRole("button", { name: "连接新电脑", exact: true }).click();
   await page
     .getByRole("textbox", { name: "新设备名称" })
     .fill("下载绑定测试电脑");
   await page.getByRole("combobox", { name: "安装系统" }).click();
   await page.getByRole("option").filter({ hasText: "Windows 10/11" }).click();
+  assert.equal(await page.locator("main > .error").count(), 0);
   const canceledDownload = page.waitForEvent("download");
   await page
     .getByRole("button", { name: "下载并绑定这台电脑", exact: true })

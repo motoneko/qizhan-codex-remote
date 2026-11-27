@@ -169,7 +169,7 @@ func (r *Relay) downloadInstaller(w http.ResponseWriter, req *http.Request, sess
 		Platform string `json:"platform"`
 	}
 	if Decode(req, &in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 80 {
-		Fail(w, 400, "请填写 1 至 80 字节的设备名称")
+		Fail(w, 400, "设备名称为空或过长，请缩短后重试")
 		return
 	}
 	path := r.clientPath(in.Platform)
