@@ -20,7 +20,7 @@ qizhan-agent pair --name 'WSL 工作环境' --projects '/absolute/project/root'
 qizhan-agent run
 ```
 
-配对码从 stdin 输入，长效令牌由程序私密保存。多个根目录用 `;` 分隔，路径必须存在。默认连接现有共享后台；后台未运行时显示诊断，不自动新建替代实例。`deploy/install-linux.sh` 可配置当前用户 systemd 自动启动。WSL 发行版仍需运行；不擅自修改 Windows 电源或 WSL 启动设置。
+配对码从 stdin 输入，长效令牌由程序私密保存。多个根目录用 `;` 分隔，路径必须存在。默认连接现有共享后台；后台未运行时显示诊断，不自动新建替代实例。`deploy/install-linux.sh` 可配置当前用户 systemd 自动启动。没有 systemd 用户总线的 WSL 可使用 `deploy/install-wsl.ps1` 建立当前 Windows 用户的登录启动快捷方式。它只启动连接程序，不启动或重启 Codex 桌面，也不修改电源设置。
 
 ## Windows
 
