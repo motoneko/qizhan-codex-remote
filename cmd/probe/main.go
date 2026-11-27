@@ -32,6 +32,7 @@ func main() {
 	home, _ := os.UserHomeDir()
 	endpoint := flag.String("endpoint", "unix://"+filepath.Join(home, ".codex", "app-server-control", "app-server-control.sock"), "existing local instance")
 	tokenFile := flag.String("endpoint-file", "", "private descriptor from desktop bridge")
+	approvalTest := flag.Bool("approval", false, "also request and decline a real command approval in the disposable test thread")
 	flag.Parse()
 	token := ""
 	if *tokenFile != "" {
@@ -45,7 +46,7 @@ func main() {
 		*endpoint = v.Endpoint
 		token = v.Token
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	a, e := bridge.Connect(ctx, *endpoint, token)
 	must(e)
@@ -166,6 +167,40 @@ initialized:
 		must(fmt.Errorf("history doesn't contain expected test response"))
 	}
 	fmt.Println("PASS reconnect and authoritative history recovery")
+	if *approvalTest {
+		call(ctx, b, "thread/resume", map[string]any{"threadId": id, "excludeTurns": true})
+		call(ctx, b, "turn/start", map[string]any{"threadId": id, "input": []any{map[string]any{"type": "text", "text": "Approval integration test in this disposable project. Use your shell execution tool to create approval-probe.txt in the current project, requesting elevated execution permission (require_escalated) because this thread is read-only. Do not use apply_patch, do not write elsewhere, and do not retry if declined. After the human declines, reply QIZHAN_APPROVAL_DECLINED."}}})
+		approved := false
+	approvalLoop:
+		for {
+			select {
+			case ev := <-b.Events:
+				var p struct {
+					ThreadID string `json:"threadId"`
+				}
+				json.Unmarshal(ev.Params, &p)
+				if p.ThreadID != id {
+					continue
+				}
+				if ev.Method == "item/commandExecution/requestApproval" {
+					must(b.Respond(ev.ID, bridge.Raw(map[string]string{"decision": "decline"})))
+					approved = true
+				}
+				if ev.Method == "turn/completed" {
+					break approvalLoop
+				}
+			case <-ctx.Done():
+				must(ctx.Err())
+			}
+		}
+		if !approved {
+			must(fmt.Errorf("model did not issue the required real approval request"))
+		}
+		if _, e := os.Stat(filepath.Join(dir, "approval-probe.txt")); !os.IsNotExist(e) {
+			must(fmt.Errorf("declined command created a file"))
+		}
+		fmt.Println("PASS real Codex command approval forwarded and declined; no file was written")
+	}
 	call(ctx, a, "thread/name/set", map[string]any{"threadId": id, "name": "栖站遥控台 · 本机连接测试"})
 	call(ctx, a, "thread/archive", map[string]any{"threadId": id})
 	fmt.Println("PASS test-only thread rename and archive; no existing session changed")

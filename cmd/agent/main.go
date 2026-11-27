@@ -29,7 +29,14 @@ func main() {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
-	fs.Parse(os.Args[2:])
+	if len(os.Args) > 1 {
+		fs.Parse(os.Args[2:])
+	} else {
+		fs.Parse(nil)
+	}
+	if command != "pair" && command != "run" {
+		log.Fatal("usage: qizhan-agent [run|pair] [options]")
+	}
 	var cfg bridge.AgentConfig
 	if command == "pair" {
 		if *projects == "" {

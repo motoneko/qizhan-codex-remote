@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"github.com/motoneko/qizhan-codex-remote/internal/bridge"
 	"github.com/motoneko/qizhan-codex-remote/internal/testcodex"
@@ -16,6 +17,12 @@ import (
 )
 
 func main() {
+	live := flag.String("live-endpoint", "", "opt-in real Codex endpoint; uses only a new temporary project")
+	listen := flag.String("listen", "127.0.0.1:8095", "loopback listener")
+	flag.Parse()
+	if !strings.HasPrefix(*listen, "127.0.0.1:") {
+		log.Fatal("fixture must use loopback")
+	}
 	dir, e := os.MkdirTemp("", "qizhan-fixture-")
 	if e != nil {
 		log.Fatal(e)
@@ -23,7 +30,7 @@ func main() {
 	defer os.RemoveAll(dir)
 	key := strings.Repeat("test-gateway", 5)
 	secret := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
-	origin := "http://127.0.0.1:8095"
+	origin := "http://" + *listen
 	r, e := bridge.NewRelay(filepath.Join(dir, "state.json"), origin, key, secret, "web/dist")
 	if e != nil {
 		log.Fatal(e)
@@ -33,13 +40,18 @@ func main() {
 	defer rs.Close()
 	cs := httptest.NewServer(testcodex.New(dir))
 	defer cs.Close()
-	a, e := bridge.NewAgent(bridge.AgentConfig{Relay: rs.URL, ID: "fixture-device", Token: strings.Repeat("t", 64), Name: "本机测试环境", Endpoint: "ws" + strings.TrimPrefix(cs.URL, "http"), Projects: []string{dir}, Journal: filepath.Join(dir, "journal")})
+	a, e := bridge.NewAgent(bridge.AgentConfig{Relay: rs.URL, ID: "fixture-device", Token: strings.Repeat("t", 64), Name: "本机测试环境", Endpoint: func() string {
+		if *live != "" {
+			return *live
+		}
+		return "ws" + strings.TrimPrefix(cs.URL, "http")
+	}(), Projects: []string{dir}, Journal: filepath.Join(dir, "journal")})
 	if e != nil {
 		log.Fatal(e)
 	}
 	go a.Run(context.Background())
-	fmt.Println("fixture ready on loopback 8095")
-	log.Fatal(http.ListenAndServe("127.0.0.1:8095", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	fmt.Println("fixture ready on loopback")
+	log.Fatal(http.ListenAndServe(*listen, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/test/login" {
 			http.SetCookie(w, &http.Cookie{Name: "test_session", Value: "fixture", Path: "/", HttpOnly: true})
 			w.WriteHeader(204)

@@ -553,6 +553,9 @@ func (a *Agent) respond(ctx context.Context, c *Client, p map[string]any) RPC {
 	return RPC{Result: Raw(map[string]bool{"submitted": true})}
 }
 func Enroll(ctx context.Context, relay, code string, cfg *AgentConfig) error {
+	if !ValidOrigin(relay) || len(code) != 64 {
+		return errors.New("valid HTTPS relay and pairing code required")
+	}
 	b := strings.NewReader(string(Raw(map[string]any{"code": code, "info": Info{Name: cfg.Name, Platform: runtime.GOOS, Version: "0.1.0", Projects: cfg.Projects}})))
 	req, e := http.NewRequestWithContext(ctx, "POST", relay+"/codex/agent/enroll", b)
 	if e != nil {

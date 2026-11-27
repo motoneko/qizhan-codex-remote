@@ -322,7 +322,7 @@ function App() {
     );
     setCursor(res.nextCursor);
   }
-  async function selectThread(t: Obj) {
+  async function selectThread(t: Obj, hydrate = true) {
     if (threadRef.current)
       drafts.current[device + threadRef.current.id] = draft;
     threadRef.current = t;
@@ -332,7 +332,7 @@ function App() {
     setDraft(drafts.current[device + t.id] || "");
     setImage("");
     setSidebar(false);
-    await history(t.id);
+    if (hydrate) await history(t.id);
   }
   async function syncPending() {
     const s = await rpc(device, "bridge/state");
@@ -367,6 +367,7 @@ function App() {
     setPending([]);
     setQueue([]);
     eventCursor.current = 0;
+    setModel("");
     if (device)
       action(async () => {
         await loadThreads();
@@ -398,6 +399,7 @@ function App() {
           for (const e of res.events) {
             const m = e.rpc;
             if (!m) {
+              if (e.kind === "online" || e.kind === "info") reload = true;
               if (e.kind === "offline") notify("设备已离线");
               continue;
             }
@@ -475,6 +477,11 @@ function App() {
           setTurns([]);
           setPending([]);
           setThread(null);
+          threadRef.current = null;
+          setDraft("");
+          setImage("");
+          setQueue([]);
+          drafts.current = {};
           setError(e.message);
         }
       } finally {
@@ -532,7 +539,7 @@ function App() {
     });
     setNewChat(false);
     await loadThreads();
-    await selectThread(r.thread);
+    await selectThread(r.thread, false);
   }
   return (
     <main className="island-shell">

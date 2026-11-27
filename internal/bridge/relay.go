@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/websocket"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -68,7 +69,7 @@ type Relay struct {
 }
 
 func NewRelay(stateFile, origin, gateway, totp, webDir string) (*Relay, error) {
-	if len(gateway) < 32 || TOTP(totp, time.Now().Unix()/30) == "" {
+	if !ValidOrigin(origin) || len(gateway) < 32 || TOTP(totp, time.Now().Unix()/30) == "" {
 		return nil, fmt.Errorf("gateway key and valid TOTP secret required")
 	}
 	r := &Relay{State: State{Devices: map[string]*Device{}}, links: map[string]*link{}, grants: map[string]grant{}, pairs: map[string]pairing{}, leases: map[string]lease{}, failures: map[string][]int64{}, stateFile: stateFile, origin: origin, gateway: gateway, totp: totp, webDir: webDir, now: time.Now}
@@ -559,4 +560,9 @@ func ReadLimited(resp *http.Response, v any) error {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, MaxMessage)).Decode(v)
+}
+
+func ValidOrigin(origin string) bool {
+	u, e := url.Parse(origin)
+	return e == nil && u.Host != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))
 }

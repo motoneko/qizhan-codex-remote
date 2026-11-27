@@ -41,7 +41,11 @@ func TestRPCAllowlistAndLocalOnlyOverrides(t *testing.T) {
 func TestScopeResolvesSymlinks(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	a := &Agent{cfg: AgentConfig{Projects: []string{root}}}
+	// Exercise the production constructor: Windows temp roots may use 8.3 aliases.
+	a, e := NewAgent(AgentConfig{Relay: "http://localhost", ID: "scope-test", Token: strings.Repeat("t", 64), Projects: []string{root}, Journal: filepath.Join(root, "journal")})
+	if e != nil {
+		t.Fatal(e)
+	}
 	if a.inScope("") || a.inScope(outside) {
 		t.Fatal("unshared path allowed")
 	}
