@@ -1,0 +1,252 @@
+package bridge_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/motoneko/qizhan-codex-remote/internal/bridge"
+	"github.com/motoneko/qizhan-codex-remote/internal/testcodex"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testKey = "gateway-test-key-64-characters-long-for-protocol-test-only-00000000"
+const testSecret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+type harness struct {
+	t       *testing.T
+	s       *httptest.Server
+	cookie  *http.Cookie
+	session string
+	codex   *testcodex.Server
+}
+
+func (h *harness) request(method, path string, body any) (int, []byte) {
+	req, _ := http.NewRequest(method, h.s.URL+"/codex"+path, bytes.NewReader(bridge.Raw(body)))
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set("X-Qizhan-Time", ts)
+	req.Header.Set("X-Qizhan-Session", h.session)
+	req.Header.Set("X-Qizhan-Signature", bridge.GatewaySignature(testKey, ts, h.session, method, req.URL.RequestURI()))
+	if method != "GET" {
+		req.Header.Set("Origin", "https://portal.test")
+	}
+	if h.cookie != nil {
+		req.AddCookie(h.cookie)
+	}
+	resp, e := http.DefaultClient.Do(req)
+	if e != nil {
+		h.t.Fatal(e)
+	}
+	defer resp.Body.Close()
+	for _, c := range resp.Cookies() {
+		h.cookie = c
+	}
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, b
+}
+func (h *harness) rpc(command, method string, p any) bridge.RPC {
+	status, b := h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": command, "tab": "test-tab-123456789", "rpc": map[string]any{"method": method, "params": p}})
+	if status != 200 {
+		h.t.Fatalf("rpc HTTP %d: %s", status, b)
+	}
+	var r bridge.RPC
+	if e := json.Unmarshal(b, &r); e != nil {
+		h.t.Fatal(e)
+	}
+	return r
+}
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	root := t.TempDir()
+	r, e := bridge.NewRelay(filepath.Join(root, "state"), "https://portal.test", testKey, testSecret, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	token := strings.Repeat("d", 64)
+	r.State.Devices["device"] = &bridge.Device{ID: "device", Name: "test", TokenHash: bridge.Hash(token)}
+	s := httptest.NewServer(r)
+	t.Cleanup(s.Close)
+	mock := testcodex.New(root)
+	cs := httptest.NewServer(mock)
+	t.Cleanup(cs.Close)
+	a, e := bridge.NewAgent(bridge.AgentConfig{Relay: s.URL, ID: "device", Token: token, Projects: []string{root}, Endpoint: "ws" + strings.TrimPrefix(cs.URL, "http"), Journal: filepath.Join(root, "journal")})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go a.Run(ctx)
+	h := &harness{t: t, s: s, session: bridge.Hash("test-session"), codex: mock}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, b := h.request("GET", "/api/devices", nil)
+		if bytes.Contains(b, []byte(`"ready":true`)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent not ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return h
+}
+func TestRelayAgentRoundtripApprovalAndDedup(t *testing.T) {
+	h := newHarness(t)
+	read := h.rpc("read-command-123456", "thread/list", map[string]any{})
+	if read.Error != nil {
+		t.Fatal(read.Error)
+	}
+	s, _ := h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": "write-command-123456", "tab": "test-tab-123456789", "rpc": map[string]any{"method": "thread/resume", "params": map[string]string{"threadId": "fixture-thread"}}})
+	if s != 403 {
+		t.Fatal("write accepted without second factor", s)
+	}
+	s, b := h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	if s != 200 {
+		t.Fatalf("unlock %d %s", s, b)
+	}
+	input := map[string]any{"threadId": "fixture-thread", "input": []any{map[string]string{"type": "text", "text": "test"}}}
+	r := h.rpc("command-unique-123456", "turn/start", input)
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	r = h.rpc("command-unique-123456", "turn/start", input)
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if h.codex.Count("turn/start") != 1 {
+		t.Fatal("duplicate executed")
+	}
+	changed := map[string]any{"threadId": "fixture-thread", "input": []any{map[string]string{"type": "text", "text": "changed"}}}
+	if r = h.rpc("command-unique-123456", "turn/start", changed); r.Error == nil {
+		t.Fatal("identifier reused for different payload")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r = h.rpc(bridge.Token(), "bridge/state", map[string]any{})
+		if bytes.Contains(r.Result, []byte("approval-fixture")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("approval not forwarded")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r = h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "approval-fixture", "result": map[string]string{"decision": "acceptForSession"}})
+	if r.Error == nil {
+		t.Fatal("broad approval accepted")
+	}
+	r = h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "approval-fixture", "result": map[string]string{"decision": "accept"}})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	time.Sleep(100 * time.Millisecond)
+	r = h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "approval-fixture", "result": map[string]string{"decision": "accept"}})
+	if r.Error == nil {
+		t.Fatal("stale approval accepted")
+	}
+	h.session = bridge.Hash("different-session")
+	s, _ = h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": bridge.Token(), "tab": "test-tab-123456789", "rpc": map[string]any{"method": "thread/resume", "params": map[string]string{"threadId": "fixture-thread"}}})
+	if s != 403 {
+		t.Fatal("control cookie not bound to portal session")
+	}
+}
+func TestPairCodeOneUseAndRevocation(t *testing.T) {
+	h := newHarness(t)
+	s, _ := h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	if s != 200 {
+		t.Fatal(s)
+	}
+	s, b := h.request("POST", "/api/pair", map[string]string{"name": "new-device"})
+	if s != 200 {
+		t.Fatal(s)
+	}
+	var pair map[string]string
+	json.Unmarshal(b, &pair)
+	post := func() int {
+		resp, e := http.Post(h.s.URL+"/codex/agent/enroll", "application/json", bytes.NewReader(bridge.Raw(map[string]any{"code": pair["code"], "info": map[string]any{"name": "new", "projects": []string{}}})))
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if s = post(); s != 200 {
+		t.Fatal(s)
+	}
+	if s = post(); s != 403 {
+		t.Fatal("pair code reused", s)
+	}
+	s, _ = h.request("POST", "/api/revoke", map[string]string{"device": "device"})
+	if s != 200 {
+		t.Fatal(s)
+	}
+	time.Sleep(100 * time.Millisecond)
+	s, _ = h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": bridge.Token(), "tab": "test-tab-123456789", "rpc": map[string]any{"method": "thread/list", "params": map[string]any{}}})
+	if s != 409 {
+		t.Fatal("revoked device still connected", s)
+	}
+}
+
+func TestQueueRunsOnlyAfterCompletionAndCanCancel(t *testing.T) {
+	h := newHarness(t)
+	s, _ := h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	if s != 200 {
+		t.Fatal(s)
+	}
+	r := h.rpc(bridge.Token(), "turn/start", map[string]any{"threadId": "fixture-thread", "input": []any{map[string]string{"type": "text", "text": "first"}}})
+	var out struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	json.Unmarshal(r.Result, &out)
+	p := map[string]any{"threadId": "fixture-thread", "waitForTurn": out.Turn.ID, "input": []any{map[string]string{"type": "text", "text": "queued"}}}
+	qid := bridge.Token()
+	r = h.rpc(qid, "bridge/queue/add", p)
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if h.codex.Count("turn/start") != 1 {
+		t.Fatal("queued command ran early")
+	}
+	r = h.rpc(bridge.Token(), "bridge/queue/remove", map[string]string{"threadId": "fixture-thread", "id": qid})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	qid = bridge.Token()
+	r = h.rpc(qid, "bridge/queue/add", p)
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r = h.rpc(bridge.Token(), "bridge/state", map[string]any{})
+		if bytes.Contains(r.Result, []byte("approval-fixture")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no approval")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r = h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "approval-fixture", "result": map[string]string{"decision": "accept"}})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	for h.codex.Count("turn/start") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("queue not advanced")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if h.codex.Count("turn/start") != 2 {
+		t.Fatal("queue submitted more than once")
+	}
+}

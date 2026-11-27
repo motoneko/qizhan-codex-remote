@@ -1,0 +1,8 @@
+.git
+node_modules
+bin
+private
+data
+.env*
+test-results
+web/dist

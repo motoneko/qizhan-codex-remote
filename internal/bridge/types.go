@@ -1,0 +1,128 @@
+package bridge
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/gorilla/websocket"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const MaxMessage = 8 << 20
+
+type RPC struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *RPCError       `json:"error,omitempty"`
+}
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+type Envelope struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id,omitempty"`
+	RPC   *RPC   `json:"rpc,omitempty"`
+	Info  *Info  `json:"info,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+type Info struct {
+	Name       string   `json:"name"`
+	Platform   string   `json:"platform"`
+	Version    string   `json:"version"`
+	Projects   []string `json:"projects"`
+	Ready      bool     `json:"ready"`
+	Diagnostic string   `json:"diagnostic,omitempty"`
+}
+type Socket struct {
+	C  *websocket.Conn
+	mu sync.Mutex
+}
+
+func (s *Socket) Write(v any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.C.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return s.C.WriteJSON(v)
+}
+func Token() string {
+	b := make([]byte, 32)
+	if _, e := rand.Read(b); e != nil {
+		panic(e)
+	}
+	return hex.EncodeToString(b)
+}
+func Hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
+func MAC(key, body string) string {
+	h := hmac.New(sha256.New, []byte(key))
+	h.Write([]byte(body))
+	return hex.EncodeToString(h.Sum(nil))
+}
+func Equal(a, b string) bool { return hmac.Equal([]byte(a), []byte(b)) }
+func JSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+func Decode(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+func Raw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+func Fail(w http.ResponseWriter, status int, msg string) {
+	JSON(w, status, map[string]string{"error": msg})
+}
+func Err(msg string) *RPC { return &RPC{Error: &RPCError{-32000, msg}} }
+
+var ReadMethods = map[string]bool{"bridge/state": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/turns/items/list": true, "model/list": true}
+var WriteMethods = map[string]bool{"bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true}
+
+func Allowed(method string) bool { return ReadMethods[method] || WriteMethods[method] }
+func ValidateRPC(r RPC) error {
+	if !Allowed(r.Method) {
+		return errors.New("unsupported operation")
+	}
+	var p map[string]json.RawMessage
+	if json.Unmarshal(r.Params, &p) != nil || p == nil {
+		return errors.New("invalid parameters")
+	}
+	// Never accept browser-controlled configuration or permission overrides.
+	for _, k := range []string{"config", "baseInstructions", "developerInstructions", "approvalPolicy", "approvalsReviewer", "sandbox", "sandboxPolicy", "permissions", "dynamicTools", "path", "toolOutput"} {
+		if _, ok := p[k]; ok {
+			return errors.New("configuration changes are local-only")
+		}
+	}
+	if strings.HasPrefix(r.Method, "turn/") && len(p["threadId"]) == 0 {
+		return errors.New("thread required")
+	}
+	if r.Method == "turn/start" || r.Method == "turn/steer" || r.Method == "bridge/queue/add" {
+		var inputs []map[string]any
+		if json.Unmarshal(p["input"], &inputs) != nil || len(inputs) == 0 || len(inputs) > 8 {
+			return errors.New("invalid input")
+		}
+		for _, in := range inputs {
+			switch in["type"] {
+			case "text":
+				if t, ok := in["text"].(string); !ok || len(t) > 100000 {
+					return errors.New("invalid text")
+				}
+			case "image":
+				if t, ok := in["url"].(string); !ok || !strings.HasPrefix(t, "data:image/") || len(t) > 4<<20 {
+					return errors.New("only inline images allowed")
+				}
+			default:
+				return errors.New("unsupported input")
+			}
+		}
+	}
+	return nil
+}

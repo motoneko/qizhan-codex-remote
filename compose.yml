@@ -1,0 +1,24 @@
+services:
+  codex-remote:
+    image: qizhan-codex-remote:local
+    build: .
+    container_name: qizhan-codex-remote
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GOMEMLIMIT: 96MiB
+    volumes:
+      - codex-remote-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    networks: [upstream]
+volumes:
+  codex-remote-data:
+networks:
+  upstream:
+    external: true
+    name: ${PORTAL_NETWORK:-sub2api-deploy_sub2api-network}

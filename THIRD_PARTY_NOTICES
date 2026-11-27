@@ -1,0 +1,21 @@
+Qizhan Codex Remote is licensed under MIT (see LICENSE).
+
+This project uses the documented Codex App Server protocol. Codex is installed
+separately and is not bundled or modified by this project. OpenAI Codex source
+is available at https://github.com/openai/codex under its upstream license.
+The Codex desktop application has its own terms; this repository includes no
+extracted application code or assets.
+
+Runtime/build dependencies retain their original licenses, distributed in the
+npm package metadata and Go module cache:
+- React / React DOM: MIT
+- Animal Island UI and naive-icons: MIT
+- classnames, marked, DOMPurify, KaTeX, marked-katex-extension: respective upstream licenses
+- highlight.js: BSD-3-Clause
+- gorilla/websocket: BSD-2-Clause
+- webpush-go, golang-jwt/jwt: MIT
+- golang.org/x/crypto: BSD-3-Clause
+- Nunito / Noto Sans SC bundled font files: SIL Open Font License 1.1
+
+Release preparation must retain this file, LICENSE, and dependency license
+texts. See deploy/licenses.mjs for generating the npm notices bundle.
