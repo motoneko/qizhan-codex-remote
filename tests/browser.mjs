@@ -88,6 +88,7 @@ try {
     .fill("下载绑定测试电脑");
   await page.getByRole("combobox", { name: "安装系统" }).click();
   await page.getByRole("option").filter({ hasText: "Windows 10/11" }).click();
+  assert.equal(await page.locator("main > .error").count(), 0);
   const canceledDownload = page.waitForEvent("download");
   await page
     .getByRole("button", { name: "下载并绑定这台电脑", exact: true })

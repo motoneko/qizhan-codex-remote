@@ -575,7 +575,7 @@ function App() {
           />
         </div>
       </header>
-      {error && (
+      {error && !setup && (
         <div className="error" role="alert">
           {error}
           <Button type="text" onClick={() => setError("")}>
