@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Button,
@@ -18,6 +18,10 @@ import {
   PlusIcon,
   SettingsIcon,
   MenuIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  ExpandIcon,
+  ArrowDownIcon,
 } from "naive-icons";
 import "animal-island-ui/style";
 import "./style.css";
@@ -26,76 +30,16 @@ import { Markdown } from "./markdown";
 import { DeviceSetup } from "./device-setup";
 import { AuthenticatorHelp } from "./authenticator-help";
 import { PortalNavigation } from "./portal-navigation";
-const status = (s: any) =>
-  (
-    ({
-      active: "运行中",
-      idle: "空闲",
-      notLoaded: "未加载",
-      systemError: "异常",
-      completed: "完成",
-      inProgress: "执行中",
-      failed: "失败",
-      interrupted: "已中断",
-    }) as Obj
-  )[typeof s === "string" ? s : s?.type] || "未知";
+import { Item, Diff, Plan } from "./message-item";
+import {
+  applyTimelineEvent,
+  mergeHistory,
+  mergeItems,
+  status,
+  duration,
+} from "./timeline";
+import { useWorkspaceView } from "./workspace-view";
 const short = (s: string) => s?.split(/[\\/]/).filter(Boolean).pop() || s;
-function Item({ item }: { item: Obj }) {
-  if (item.type === "userMessage")
-    return (
-      <article className="message user">
-        <small>你</small>
-        {(item.content || []).map((c: Obj, i: number) =>
-          c.type === "text" ? (
-            <Markdown key={i} text={c.text} />
-          ) : c.type === "image" ? (
-            <img key={i} className="attachment" src={c.url} alt="会话图片" />
-          ) : null,
-        )}
-      </article>
-    );
-  if (item.type === "agentMessage")
-    return (
-      <article className="message">
-        <small>Codex</small>
-        <Markdown text={item.text || ""} />
-      </article>
-    );
-  if (item.type === "reasoning")
-    return (
-      <details className="tool">
-        <summary>推理摘要</summary>
-        <Markdown text={(item.summary || []).join("\n")} />
-      </details>
-    );
-  const labels: Obj = {
-    commandExecution: "命令执行",
-    fileChange: "文件修改",
-    mcpToolCall: "工具调用",
-    webSearch: "网页搜索",
-    plan: "任务计划",
-  };
-  return (
-    <details className="tool">
-      <summary>
-        {labels[item.type] || item.type} · {status(item.status)}
-      </summary>
-      {item.command && <pre>{item.command}</pre>}
-      {item.cwd && <p className="path">{item.cwd}</p>}
-      {item.aggregatedOutput && <pre>{item.aggregatedOutput}</pre>}
-      {item.changes?.map((c: Obj, i: number) => (
-        <section key={i}>
-          <strong>{c.path}</strong>
-          <pre className="diff">{c.diff}</pre>
-        </section>
-      ))}
-      {item.text && <Markdown text={item.text} />}{" "}
-      {!item.command && !item.changes && !item.text && (
-        <pre>{JSON.stringify(item, null, 2)}</pre>
-      )}
-    </details>
-  );
-}
 function Approval({
   request,
   disabled,
@@ -226,6 +170,26 @@ function Approval({
   );
 }
 function App() {
+  const view = useWorkspaceView();
+  const [historyLoading, setHistoryLoading] = useState(false),
+    [historyError, setHistoryError] = useState("");
+  const [itemPages, setItemPages] = useState<Record<string, Obj>>({}),
+    [usage, setUsage] = useState<Obj | null>(null);
+  const [operation, setOperation] = useState<"rename" | "archive" | null>(null),
+    [newName, setNewName] = useState("");
+  const [sendNotice, setSendNotice] = useState("");
+  const timeline = useRef<HTMLDivElement>(null),
+    prependAnchor = useRef<{ height: number; top: number } | null>(null);
+  const historyRequest = useRef(0),
+    actionCount = useRef(0),
+    sending = useRef(false),
+    draftRef = useRef("");
+  const sendAttempt = useRef<{ key: string; command: string } | null>(null);
+  const lastDevice = useRef("");
+  const eventVersion = useRef(0),
+    selectionEpoch = useRef(0),
+    itemRequests = useRef<Record<string, number>>({});
+
   const [devices, setDevices] = useState<Obj[]>([]),
     [device, setDevice] = useState(""),
     [directories, setDirectories] = useState<Obj[]>([]),
@@ -246,7 +210,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [connected, setConnected] = useState(true),
     [settings, setSettings] = useState(false),
-    [sidebar, setSidebar] = useState(false),
+    [sidebar, setSidebar] = useState(() => innerWidth > 850),
     [newChat, setNewChat] = useState(false),
     [search, setSearch] = useState(""),
     [archived, setArchived] = useState(false),
@@ -266,11 +230,16 @@ function App() {
   const threadRef = useRef<Obj | null>(null),
     selected = useRef(device),
     eventCursor = useRef(0),
-    end = useRef<HTMLDivElement>(null),
     drafts = useRef<Record<string, string>>({}),
     mounted = useRef(true),
     manuallySelected = useRef(false),
     listRequest = useRef(0);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 850px)");
+    const change = (e: MediaQueryListEvent) => setSidebar(!e.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
   const d = devices.find((x) => x.device.id === device),
     online = !!d?.online && !!d?.device.info.ready,
     active = turns.find((t) => t.status === "inProgress"),
@@ -282,6 +251,7 @@ function App() {
     selected.current = device;
   }, [device]);
   async function action(fn: () => Promise<void>) {
+    actionCount.current++;
     setBusy(true);
     setError("");
     try {
@@ -289,7 +259,8 @@ function App() {
     } catch (e: any) {
       setError(e.message);
     } finally {
-      setBusy(false);
+      actionCount.current--;
+      setBusy(actionCount.current > 0);
     }
   }
   async function session() {
@@ -388,37 +359,174 @@ function App() {
     setExpanded((old) => ({ ...old, [path]: open }));
     if (open && !pages[path]) void loadDirectory(path);
   }
+  function rememberScroll() {
+    if (timeline.current)
+      prependAnchor.current = {
+        height: timeline.current.scrollHeight,
+        top: timeline.current.scrollTop,
+      };
+    setFollow(false);
+  }
+  async function loadItems(
+    tid: string,
+    turnId: string,
+    pageCursor: string | null = null,
+  ) {
+    const epoch = selectionEpoch.current,
+      version = eventVersion.current,
+      key = tid + ":" + turnId;
+    const seq = (itemRequests.current[key] || 0) + 1;
+    itemRequests.current[key] = seq;
+    const valid = () =>
+      selected.current === device &&
+      threadRef.current?.id === tid &&
+      epoch === selectionEpoch.current &&
+      seq === itemRequests.current[key];
+    setItemPages((old) => ({
+      ...old,
+      [turnId]: { ...old[turnId], loading: true, error: "" },
+    }));
+    try {
+      const res = await rpc(device, "thread/items/list", {
+        threadId: tid,
+        turnId,
+        limit: 20,
+        sortDirection: "desc",
+        cursor: pageCursor,
+      });
+      if (!valid()) return;
+      const items = (res.data || [])
+        .filter((entry: Obj) => entry.turnId === turnId)
+        .map((entry: Obj) => ({
+          ...entry.item,
+          startedAtMs: entry.startedAtMs ?? entry.item.startedAtMs,
+          completedAtMs: entry.completedAtMs ?? entry.item.completedAtMs,
+        }))
+        .reverse();
+      if (pageCursor) rememberScroll();
+      setTurns((old) =>
+        old.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                items: pageCursor
+                  ? mergeItems(t.items, items, true)
+                  : eventVersion.current !== version
+                    ? mergeItems(items, t.items)
+                    : t.itemsLoaded
+                      ? mergeItems(t.items, items)
+                      : items,
+                itemsLoaded: true,
+              }
+            : t,
+        ),
+      );
+      setItemPages((old) => ({
+        ...old,
+        [turnId]: {
+          loading: false,
+          cursor:
+            !pageCursor && old[turnId]?.loaded
+              ? old[turnId].cursor
+              : res.nextCursor || null,
+          loaded: true,
+        },
+      }));
+    } catch (e: any) {
+      if (valid())
+        setItemPages((old) => ({
+          ...old,
+          [turnId]: {
+            ...old[turnId],
+            loading: false,
+            error:
+              e.message === "unsupported operation"
+                ? "连接程序需更新后才能读取完整执行过程。"
+                : e.message,
+          },
+        }));
+    }
+  }
   async function history(tid: string, more = false) {
     if (threadRef.current?.id === tid && threadRef.current.ephemeral) return;
-    const res = await rpc(device, "thread/turns/list", {
-      threadId: tid,
-      limit: 12,
-      sortDirection: "desc",
-      cursor: more ? cursor : null,
-    });
-    if (threadRef.current?.id !== tid || selected.current !== device) return;
-    const loaded = (res.data || []).reverse();
-    setTurns((old) =>
-      more
-        ? [
-            ...loaded,
-            ...old.filter((x) => !loaded.some((t: Obj) => t.id === x.id)),
-          ]
-        : loaded,
-    );
-    setCursor(res.nextCursor);
+    const seq = ++historyRequest.current,
+      version = eventVersion.current;
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const res = await rpc(device, "thread/turns/list", {
+        threadId: tid,
+        limit: 8,
+        sortDirection: "desc",
+        itemsView: "summary",
+        cursor: more ? cursor : null,
+      });
+      if (
+        threadRef.current?.id !== tid ||
+        selected.current !== device ||
+        seq !== historyRequest.current
+      )
+        return;
+      const loaded = (res.data || []).reverse();
+      if (more) rememberScroll();
+      // Do not overwrite streamed deltas with an older in-flight HTTP snapshot.
+      setTurns((old) =>
+        eventVersion.current === version
+          ? mergeHistory(old, loaded, more)
+          : mergeHistory(loaded, old),
+      );
+      setCursor(res.nextCursor || null);
+      if (!more && loaded.length) {
+        const latest = loaded[loaded.length - 1];
+        await loadItems(tid, latest.id);
+      }
+    } catch (e: any) {
+      if (threadRef.current?.id === tid && selected.current === device)
+        setHistoryError(e.message);
+    } finally {
+      if (threadRef.current?.id === tid && seq === historyRequest.current)
+        setHistoryLoading(false);
+    }
   }
   async function selectThread(t: Obj, hydrate = true) {
     if (threadRef.current)
-      drafts.current[device + threadRef.current.id] = draft;
+      drafts.current[device + threadRef.current.id] = draftRef.current;
+    ++historyRequest.current;
+    selectionEpoch.current++;
+    eventVersion.current = 0;
     threadRef.current = t;
     setThread(t);
     setTurns([]);
+    setItemPages({});
+    setUsage(null);
+    setHistoryError("");
+    setSendNotice("");
     setCursor(null);
-    setDraft(drafts.current[device + t.id] || "");
+    setFollow(true);
+    setOperation(null);
+    const saved = drafts.current[device + t.id] || "";
+    draftRef.current = saved;
+    setDraft(saved);
     setImage("");
-    setSidebar(false);
-    if (hydrate && !t.ephemeral) await history(t.id);
+    if (innerWidth <= 850) setSidebar(false);
+    setHistoryLoading(hydrate && !t.ephemeral);
+    if (hydrate) {
+      try {
+        const res = await rpc(device, "thread/read", { threadId: t.id });
+        if (threadRef.current?.id !== t.id || selected.current !== device)
+          return;
+        const detail = { ...t, ...res.thread };
+        threadRef.current = detail;
+        setThread(detail);
+        if (!detail.ephemeral) await history(t.id);
+      } catch (e: any) {
+        if (threadRef.current?.id === t.id && selected.current === device)
+          setHistoryError(e.message);
+      } finally {
+        if (threadRef.current?.id === t.id && selected.current === device)
+          setHistoryLoading(false);
+      }
+    }
     await syncPending();
   }
   async function syncPending() {
@@ -448,24 +556,44 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    threadRef.current = null;
-    setThread(null);
-    setTurns([]);
-    setPending([]);
-    setQueue([]);
-    eventCursor.current = 0;
-    setModel("");
-    setDirectory("");
+    if (lastDevice.current !== device) {
+      if (threadRef.current)
+        drafts.current[lastDevice.current + threadRef.current.id] =
+          draftRef.current;
+      lastDevice.current = device;
+      threadRef.current = null;
+      setThread(null);
+      ++historyRequest.current;
+      selectionEpoch.current++;
+      setTurns([]);
+      setItemPages({});
+      setUsage(null);
+      setHistoryError("");
+      setHistoryLoading(false);
+      setOperation(null);
+      setPending([]);
+      setQueue([]);
+      eventCursor.current = 0;
+      setModel("");
+      setDirectory("");
+      draftRef.current = "";
+      setDraft("");
+      setImage("");
+      setSendNotice("");
+      clearCatalog();
+    }
     if (device && online)
       action(async () => {
         await loadThreads();
         await syncPending();
         const r = await rpc(device, "model/list", {});
-        setModels(r.data || []);
+        if (selected.current === device) setModels(r.data || []);
+        if (threadRef.current && !threadRef.current.ephemeral)
+          await history(threadRef.current.id);
       });
     else {
       ++listRequest.current;
-      clearCatalog();
+      setLoadingThreads(false);
     }
   }, [device, online]);
   useEffect(() => {
@@ -503,53 +631,42 @@ function App() {
               notify("有一项请求需要你确认");
             }
             if (m.method === "serverRequest/resolved") await syncPending();
-            if (p.threadId !== threadRef.current?.id) continue;
-            if (m.method === "item/agentMessage/delta")
-              setTurns((old) =>
-                old.map((t) => ({
-                  ...t,
-                  items: t.items.map((it: Obj) =>
-                    it.id === p.itemId
-                      ? { ...it, text: (it.text || "") + p.delta }
-                      : it,
-                  ),
-                })),
-              );
-            if (m.method === "item/commandExecution/outputDelta")
-              setTurns((old) =>
-                old.map((t) => ({
-                  ...t,
-                  items: t.items.map((it: Obj) =>
-                    it.id === p.itemId
-                      ? {
-                          ...it,
-                          aggregatedOutput:
-                            (it.aggregatedOutput || "") + p.delta,
-                        }
-                      : it,
-                  ),
-                })),
-              );
-            if (m.method === "item/started" || m.method === "item/completed")
-              setTurns((old) =>
-                old.map((t) =>
-                  t.id === p.turnId
-                    ? {
-                        ...t,
-                        items: [
-                          ...t.items.filter((it: Obj) => it.id !== p.item.id),
-                          p.item,
-                        ],
-                      }
-                    : t,
+            if (m.method === "thread/status/changed")
+              setPages((old) =>
+                Object.fromEntries(
+                  Object.entries(old).map(([path, page]) => [
+                    path,
+                    {
+                      ...page,
+                      data: page.data?.map((t: Obj) =>
+                        t.id === p.threadId ? { ...t, status: p.status } : t,
+                      ),
+                    },
+                  ]),
                 ),
               );
-            if (
-              m.method === "turn/started" ||
-              m.method === "turn/completed" ||
-              m.method === "thread/status/changed"
-            )
-              reload = true;
+            if (p.threadId !== threadRef.current?.id) continue;
+            eventVersion.current++;
+            if (m.method === "thread/status/changed")
+              setThread((old) => (old ? { ...old, status: p.status } : old));
+            if (m.method === "thread/name/updated")
+              setThread((old) =>
+                old ? { ...old, name: p.threadName ?? p.name } : old,
+              );
+            if (m.method === "thread/settings/updated")
+              setThread((old) =>
+                old
+                  ? {
+                      ...old,
+                      ...p.threadSettings,
+                      reasoningEffort: p.threadSettings?.effort,
+                    }
+                  : old,
+              );
+            if (m.method === "thread/tokenUsage/updated")
+              setUsage(p.tokenUsage);
+            setTurns((old) => applyTimelineEvent(old, m.method, p));
+            if (m.method === "turn/completed") reload = true;
             if (m.method === "turn/completed")
               notify(
                 p.turn?.status === "completed"
@@ -589,7 +706,7 @@ function App() {
     poll();
     const wake = () => {
       if (!document.hidden) {
-        eventCursor.current = 0;
+        if (threadRef.current) void history(threadRef.current.id);
       }
     };
     document.addEventListener("visibilitychange", wake);
@@ -599,36 +716,72 @@ function App() {
       document.removeEventListener("visibilitychange", wake);
     };
   }, [device]);
-  useEffect(() => {
-    if (follow)
-      end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
-  }, [turns, follow]);
+  useLayoutEffect(() => {
+    const el = timeline.current;
+    if (!el) return;
+    if (prependAnchor.current) {
+      el.scrollTop =
+        prependAnchor.current.top +
+        el.scrollHeight -
+        prependAnchor.current.height;
+      prependAnchor.current = null;
+      return;
+    }
+    if (follow) el.scrollTop = el.scrollHeight;
+  }, [turns, follow, itemPages, pending]);
   async function send() {
-    if (!thread || (!draft.trim() && !image)) return;
+    if (!thread || !canWrite || sending.current || (!draft.trim() && !image))
+      return;
+    sending.current = true;
+    setSendNotice("");
     const input: Obj[] = [];
     if (draft.trim()) input.push({ type: "text", text: draft });
     if (image) input.push({ type: "image", url: image });
-    const id = thread.id;
-    if (active && sendMode === "queue") {
-      await rpc(device, "bridge/queue/add", {
-        threadId: id,
-        waitForTurn: active.id,
-        input,
-      });
-      await syncPending();
-    } else {
-      await rpc(device, active ? "turn/steer" : "turn/start", {
-        threadId: id,
-        input,
-        ...(active
+    const id = thread.id,
+      originalDraft = draft,
+      originalImage = image;
+    const queued = !!active && sendMode === "queue";
+    const method = queued
+      ? "bridge/queue/add"
+      : active
+        ? "turn/steer"
+        : "turn/start";
+    const params: Obj = {
+      threadId: id,
+      input,
+      ...(queued
+        ? { waitForTurn: active.id }
+        : active
           ? { expectedTurnId: active.id }
-          : { ...(model ? { model } : {}) }),
-      });
-      await history(id);
+          : model
+            ? { model }
+            : {}),
+    };
+    const key = JSON.stringify({ device, method, params });
+    if (sendAttempt.current?.key !== key)
+      sendAttempt.current = { key, command: crypto.randomUUID() };
+    try {
+      if ((thread.status?.type || thread.status) === "notLoaded")
+        await rpc(device, "thread/resume", { threadId: id });
+      await rpc(device, method, params, sendAttempt.current.command);
+      sendAttempt.current = null;
+      drafts.current[device + id] = "";
+      if (selected.current === device && threadRef.current?.id === id) {
+        if (draftRef.current === originalDraft) {
+          draftRef.current = "";
+          setDraft("");
+        }
+        setImage((current) => (current === originalImage ? "" : current));
+        setFollow(true);
+        setSendNotice(
+          queued ? "已加入队列，当前任务完成后执行。" : "指令已发送。",
+        );
+        await history(id);
+        await syncPending();
+      }
+    } finally {
+      sending.current = false;
     }
-    setDraft("");
-    setImage("");
-    drafts.current[device + id] = "";
   }
   async function createThread() {
     const r = await rpc(device, "thread/start", {
@@ -640,7 +793,7 @@ function App() {
     await selectThread(r.thread, false);
   }
   return (
-    <main className="island-shell">
+    <main className={"island-shell" + (view.focus ? " workspace-focused" : "")}>
       <header className="top">
         <a className="brand" href="/">
           <LeafIcon />
@@ -668,6 +821,38 @@ function App() {
         </div>
       </header>
       <PortalNavigation />
+      <div className="workspace-toolbar" hidden={setup}>
+        <Button
+          aria-label="设备与会话"
+          aria-expanded={sidebar}
+          icon={<MenuIcon />}
+          onClick={() => setSidebar(!sidebar)}
+        >
+          设备与会话
+        </Button>
+        <span className="workspace-selection">
+          {thread?.name || "选择一个会话"}
+        </span>
+        <Button
+          size="small"
+          icon={<ExpandIcon />}
+          onClick={() => void view.toggleFocus()}
+        >
+          {view.focus ? "退出专注" : "专注模式"}
+        </Button>
+        <Button
+          size="small"
+          icon={view.fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
+          onClick={() => void view.toggleFullscreen()}
+        >
+          {view.fullscreen ? "退出全屏" : "全屏"}
+        </Button>
+      </div>
+      {view.notice && (
+        <p className="view-notice" role="status">
+          {view.notice}
+        </p>
+      )}
       {error && !setup && (
         <div className="error" role="alert">
           {error}
@@ -688,13 +873,10 @@ function App() {
           }}
         />
       )}
-      <div className="mobile-toolbar" hidden={setup}>
-        <Button icon={<MenuIcon />} onClick={() => setSidebar(!sidebar)}>
-          设备与会话
-        </Button>
-        <span>{thread?.name || "选择会话"}</span>
-      </div>
-      <div className="workspace" hidden={setup}>
+      <div
+        className={"workspace " + (sidebar ? "sidebar-open" : "sidebar-closed")}
+        hidden={setup}
+      >
         <aside className={"sidebar " + (sidebar ? "visible" : "")}>
           <Card>
             <div className="stack">
@@ -898,7 +1080,11 @@ function App() {
             )}
           </nav>
         </aside>
-        <section className="conversation">
+        <section
+          className={
+            "conversation" + (thread && !thread.ephemeral ? " has-thread" : "")
+          }
+        >
           {thread?.ephemeral ? (
             <div className="welcome" role="status">
               <h2>
@@ -920,6 +1106,20 @@ function App() {
               <div className="conversation-head">
                 <div>
                   <h2>{thread.name || "未命名会话"}</h2>
+                  <div className="session-meta">
+                    <Tag color={active ? "app-teal" : "default"}>
+                      {!online
+                        ? "设备离线"
+                        : status(active ? "inProgress" : thread.status)}
+                    </Tag>
+                    <span>{thread.model || "模型未上报"}</span>
+                    {thread.reasoningEffort && (
+                      <span>推理强度 {thread.reasoningEffort}</span>
+                    )}
+                    {thread.gitInfo?.branch && (
+                      <span>分支 {thread.gitInfo.branch}</span>
+                    )}
+                  </div>
                   <p className="path">
                     {d?.device.name} · {thread.cwd}
                   </p>
@@ -970,16 +1170,8 @@ function App() {
                   <Button
                     disabled={!canWrite}
                     onClick={() => {
-                      const name = prompt("会话名称", thread.name || "");
-                      if (name)
-                        action(async () => {
-                          await rpc(device, "thread/name/set", {
-                            threadId: thread.id,
-                            name,
-                          });
-                          setThread({ ...thread, name });
-                          await loadThreads();
-                        });
+                      setNewName(thread.name || "");
+                      setOperation("rename");
                     }}
                   >
                     重命名
@@ -1000,24 +1192,45 @@ function App() {
                   </Button>
                   <Button
                     disabled={!canWrite || !!active}
-                    onClick={() =>
-                      action(async () => {
-                        await rpc(
-                          device,
-                          archived ? "thread/unarchive" : "thread/archive",
-                          { threadId: thread.id },
-                        );
-                        setThread(null);
-                        threadRef.current = null;
-                        await loadThreads();
-                      })
-                    }
+                    onClick={() => setOperation("archive")}
                   >
                     {archived ? "恢复归档" : "归档"}
                   </Button>
                 </div>
               </details>
-              <div className="timeline" aria-live="polite">
+              <div
+                className="timeline"
+                ref={timeline}
+                aria-label="会话消息"
+                onScroll={() => {
+                  const el = timeline.current;
+                  if (el && !prependAnchor.current)
+                    setFollow(
+                      el.scrollHeight - el.scrollTop - el.clientHeight < 80,
+                    );
+                }}
+              >
+                {historyLoading && (
+                  <p role="status" className="muted">
+                    正在同步会话…
+                  </p>
+                )}
+                {historyError && (
+                  <div className="error" role="alert">
+                    {historyError}
+                    <Button
+                      size="small"
+                      onClick={() => void history(thread.id)}
+                    >
+                      重试同步
+                    </Button>
+                  </div>
+                )}
+                {!historyLoading && !historyError && !turns.length && (
+                  <p className="empty">
+                    这个会话还没有消息，可以发送第一条指令。
+                  </p>
+                )}
                 {cursor && (
                   <Button
                     onClick={() => action(() => history(thread.id, true))}
@@ -1027,10 +1240,65 @@ function App() {
                 )}
                 {turns.map((t) => (
                   <section className="turn" key={t.id}>
+                    <div className="turn-heading">
+                      <small>
+                        {status(t.status)}
+                        {t.startedAt
+                          ? " · " +
+                            new Date(t.startedAt * 1000).toLocaleString()
+                          : ""}
+                        {t.durationMs != null
+                          ? " · " + duration(t.durationMs)
+                          : ""}
+                      </small>
+                    </div>
+                    {t.plan && (
+                      <Plan steps={t.plan} explanation={t.planExplanation} />
+                    )}
+                    {(!t.itemsLoaded || itemPages[t.id]?.cursor) && (
+                      <Button
+                        size="small"
+                        loading={itemPages[t.id]?.loading}
+                        disabled={!online || itemPages[t.id]?.loading}
+                        onClick={() =>
+                          void loadItems(
+                            thread.id,
+                            t.id,
+                            itemPages[t.id]?.cursor || null,
+                          )
+                        }
+                      >
+                        {t.itemsLoaded
+                          ? "加载这轮更早的记录"
+                          : "展开完整执行过程"}
+                      </Button>
+                    )}
+                    {itemPages[t.id]?.error && (
+                      <p role="alert" className="error">
+                        {itemPages[t.id].error}
+                        <Button
+                          size="small"
+                          onClick={() =>
+                            void loadItems(
+                              thread.id,
+                              t.id,
+                              itemPages[t.id]?.cursor || null,
+                            )
+                          }
+                        >
+                          重试读取
+                        </Button>
+                      </p>
+                    )}
                     {t.items?.map((it: Obj) => (
                       <Item key={it.id} item={it} />
                     ))}
-                    <small className="muted">{status(t.status)}</small>
+                    {t.diff && (
+                      <details className="tool">
+                        <summary>本轮修改汇总</summary>
+                        <Diff text={t.diff} />
+                      </details>
+                    )}
                     {t.error && (
                       <p className="error">
                         {t.error.message || JSON.stringify(t.error)}
@@ -1056,15 +1324,63 @@ function App() {
                       }
                     />
                   ))}
-                <div ref={end} />
+                <div className="timeline-end" />
               </div>
               <div className="composer">
+                {!control && (
+                  <div className="control-banner">
+                    <span>只读浏览已开启。解锁后可发送指令和处理审批。</span>
+                    <Button
+                      size="small"
+                      icon={<LockIcon />}
+                      onClick={() => setSettings(true)}
+                    >
+                      解锁控制
+                    </Button>
+                  </div>
+                )}
+                {!online && (
+                  <p className="error" role="status">
+                    设备暂时离线。草稿会保留，重新连接后可继续。
+                  </p>
+                )}
+                {pending.some((p) => p.params?.threadId === thread.id) && (
+                  <div className="pending-banner">
+                    <span>
+                      {
+                        pending.filter((p) => p.params?.threadId === thread.id)
+                          .length
+                      }{" "}
+                      项请求等待确认
+                    </span>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        const el = timeline.current,
+                          approval = el?.querySelector(".approval");
+                        if (el && approval) {
+                          setFollow(false);
+                          el.scrollTop +=
+                            approval.getBoundingClientRect().top -
+                            el.getBoundingClientRect().top;
+                        }
+                      }}
+                    >
+                      查看待确认
+                    </Button>
+                  </div>
+                )}
+                {sendNotice && (
+                  <p className="send-notice" role="status">
+                    {sendNotice}
+                  </p>
+                )}
                 <div className="row">
                   <Tag color={active ? "app-teal" : "default"}>
                     {active ? "任务执行中" : "等待新任务"}
                   </Tag>
                   <Button size="small" onClick={() => setFollow(!follow)}>
-                    {follow ? "暂停跟随" : "跟随最新"}
+                    {follow ? "暂停跟随" : "回到最新"}
                   </Button>
                   {active && (
                     <Button
@@ -1094,14 +1410,20 @@ function App() {
                     control ? "输入任务或补充要求…" : "解锁远程控制后发送指令"
                   }
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    draftRef.current = e.target.value;
+                    setDraft(e.target.value);
+                  }}
                   onKeyDown={(e) => {
                     if (
                       (e.ctrlKey || e.metaKey) &&
                       e.key === "Enter" &&
+                      !e.nativeEvent.isComposing &&
                       canWrite
-                    )
+                    ) {
+                      e.preventDefault();
                       action(send);
+                    }
                   }}
                 />
                 {image && (
@@ -1126,7 +1448,14 @@ function App() {
                       return false;
                     }}
                   >
-                    <Button disabled={!canWrite}>添加图片</Button>
+                    <Button
+                      size="small"
+                      icon={<PlusIcon />}
+                      aria-label="添加图片"
+                      disabled={!canWrite}
+                    >
+                      <span className="upload-label">添加图片</span>
+                    </Button>
                   </Upload>
                   {active && (
                     <Select
@@ -1141,13 +1470,30 @@ function App() {
                   )}
                   <Button
                     type="primary"
+                    size="small"
                     icon={<SendIcon />}
                     disabled={!canWrite || (!draft.trim() && !image)}
                     loading={busy}
                     onClick={() => action(send)}
                   >
-                    发送
+                    {active
+                      ? sendMode === "queue"
+                        ? "加入队列"
+                        : "补充指令"
+                      : "发送"}
                   </Button>
+                </div>
+                <div className="composer-hint">
+                  <span>Enter 换行 · Ctrl / ⌘ + Enter 发送</span>
+                  <span>
+                    {usage?.total?.totalTokens != null
+                      ? `累计 ${Number(usage.total.totalTokens).toLocaleString()} tokens`
+                      : "Token 用量未上报"}
+                    {usage?.modelContextWindow > 0 &&
+                    usage?.last?.totalTokens != null
+                      ? ` · 上下文 ${Math.min(100, Math.round((usage.last.totalTokens / usage.modelContextWindow) * 100))}%`
+                      : ""}
+                  </span>
                 </div>
                 {queue
                   .filter((q) => q.threadId === thread.id)
@@ -1192,6 +1538,71 @@ function App() {
           )}
         </section>
       </div>
+      <Modal
+        typewriter={false}
+        open={!!operation}
+        title={
+          operation === "rename"
+            ? "重命名会话"
+            : archived
+              ? "恢复归档会话"
+              : "归档会话"
+        }
+        onClose={() => setOperation(null)}
+        footer={
+          <>
+            <Button onClick={() => setOperation(null)}>取消</Button>
+            <Button
+              type="primary"
+              disabled={
+                !canWrite || (operation === "rename" && !newName.trim())
+              }
+              onClick={() =>
+                action(async () => {
+                  if (!thread) return;
+                  if (operation === "rename") {
+                    await rpc(device, "thread/name/set", {
+                      threadId: thread.id,
+                      name: newName.trim(),
+                    });
+                    const updated = { ...thread, name: newName.trim() };
+                    threadRef.current = updated;
+                    setThread(updated);
+                  } else {
+                    await rpc(
+                      device,
+                      archived ? "thread/unarchive" : "thread/archive",
+                      { threadId: thread.id },
+                    );
+                    threadRef.current = null;
+                    setThread(null);
+                  }
+                  setOperation(null);
+                  await loadThreads();
+                })
+              }
+            >
+              确认
+              {operation === "rename" ? "重命名" : archived ? "恢复" : "归档"}
+            </Button>
+          </>
+        }
+      >
+        {operation === "rename" ? (
+          <Input
+            aria-label="会话名称"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            maxLength={200}
+          />
+        ) : (
+          <p>
+            {archived
+              ? "恢复后会话将重新出现在未归档列表。"
+              : "归档后会话会收起到已归档列表，可以恢复。"}
+          </p>
+        )}
+      </Modal>
       <details className="notifications">
         <summary>通知中心 · {notice.length}</summary>
         <Button

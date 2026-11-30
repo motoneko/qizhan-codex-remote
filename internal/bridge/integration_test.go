@@ -96,6 +96,25 @@ func newHarness(t *testing.T) *harness {
 	}
 	return h
 }
+func TestReadFullItemsWithoutUnlock(t *testing.T) {
+	h := newHarness(t)
+	r := h.rpc(bridge.Token(), "thread/items/list", map[string]any{"threadId": "fixture-thread", "turnId": "turn-history", "limit": 20, "sortDirection": "desc"})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	var page struct {
+		Data []struct {
+			TurnID string         `json:"turnId"`
+			Item   map[string]any `json:"item"`
+		}
+	}
+	if json.Unmarshal(r.Result, &page) != nil || len(page.Data) != 1 || page.Data[0].TurnID != "turn-history" || page.Data[0].Item["type"] != "agentMessage" {
+		t.Fatal("full item history not forwarded")
+	}
+	if h.codex.Count("turn/start") != 0 {
+		t.Fatal("read created work")
+	}
+}
 func TestRelayAgentRoundtripApprovalAndDedup(t *testing.T) {
 	h := newHarness(t)
 	read := h.rpc("read-command-123456", "thread/list", map[string]any{})

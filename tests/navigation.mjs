@@ -117,7 +117,27 @@ try {
           nextCursor: x.cursor ? null : "5",
           total: 8,
         };
-    } else if (m === "thread/turns/list")
+    } else if (m === "thread/read")
+      result = {
+        thread:
+          x.threadId === "ephemeral"
+            ? { ...opened, id: "ephemeral", name: "临时任务", ephemeral: true }
+            : { ...opened, id: x.threadId },
+      };
+    else if (m === "thread/items/list")
+      result = {
+        data: [
+          {
+            turnId: "turn",
+            item: {
+              id: "message",
+              type: "agentMessage",
+              text: "本机终端会话内容",
+            },
+          },
+        ],
+      };
+    else if (m === "thread/turns/list")
       result = {
         data: [
           {

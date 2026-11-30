@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  applyTimelineEvent,
+  mergeHistory,
+  mergeItems,
+} from "../web/timeline.ts";
+test("out-of-order streaming creates items and completion preserves their order", () => {
+  let rows = applyTimelineEvent([], "item/agentMessage/delta", {
+    turnId: "t",
+    itemId: "a",
+    delta: "hello",
+  });
+  rows = applyTimelineEvent(rows, "item/started", {
+    turnId: "t",
+    item: { id: "a", type: "agentMessage", text: "" },
+  });
+  rows = applyTimelineEvent(rows, "item/started", {
+    turnId: "t",
+    item: { id: "b", type: "commandExecution", command: "echo ok" },
+  });
+  rows = applyTimelineEvent(rows, "item/agentMessage/delta", {
+    turnId: "t",
+    itemId: "a",
+    delta: " world",
+  });
+  assert.equal(rows[0].items[0].text, "hello world");
+  rows = applyTimelineEvent(rows, "item/completed", {
+    turnId: "t",
+    item: {
+      id: "a",
+      type: "agentMessage",
+      text: "hello world",
+      phase: "final_answer",
+    },
+  });
+  assert.deepEqual(
+    rows[0].items.map((x) => x.id),
+    ["a", "b"],
+  );
+  rows = applyTimelineEvent(rows, "turn/completed", {
+    turn: { id: "t", status: "completed", items: [] },
+  });
+  assert.equal(rows[0].status, "completed");
+  assert.equal(rows[0].items.length, 2);
+});
+test("reasoning summaries, command output, plan, diff and errors update independently", () => {
+  let rows = [];
+  for (const [m, p] of [
+    [
+      "item/reasoning/summaryTextDelta",
+      { itemId: "r", summaryIndex: 0, delta: "检查" },
+    ],
+    [
+      "item/reasoning/summaryTextDelta",
+      { itemId: "r", summaryIndex: 0, delta: "输入" },
+    ],
+    [
+      "item/reasoning/textDelta",
+      { itemId: "r", contentIndex: 0, delta: "not a display summary" },
+    ],
+    ["item/commandExecution/outputDelta", { itemId: "c", delta: "line1\n" }],
+    ["item/commandExecution/outputDelta", { itemId: "c", delta: "line2\n" }],
+    ["turn/plan/updated", { plan: [{ step: "验证", status: "inProgress" }] }],
+    ["turn/diff/updated", { diff: "+line" }],
+    ["error", { error: { message: "failed" }, willRetry: false }],
+  ])
+    rows = applyTimelineEvent(rows, m, { turnId: "t", ...p });
+  assert.deepEqual(rows[0].items[0].summary, ["检查输入"]);
+  assert.equal(rows[0].items[0].content, undefined);
+  assert.equal(rows[0].items[1].aggregatedOutput, "line1\nline2\n");
+  assert.equal(rows[0].plan[0].step, "验证");
+  assert.equal(rows[0].diff, "+line");
+  assert.equal(rows[0].status, "failed");
+});
+test("history sync retains previously paged turns and expanded tool records", () => {
+  const old = [
+    { id: "older", items: [{ id: "m", text: "old" }] },
+    {
+      id: "recent",
+      itemsLoaded: true,
+      items: [
+        { id: "cmd", command: "test" },
+        { id: "reply", text: "stream" },
+      ],
+    },
+  ];
+  const result = mergeHistory(old, [
+    {
+      id: "recent",
+      status: "completed",
+      itemsView: "summary",
+      items: [{ id: "reply", text: "done" }],
+    },
+  ]);
+  assert.equal(result.length, 2);
+  assert.equal(result[1].items[0].id, "cmd");
+  assert.equal(result[1].items[1].text, "done");
+  const older = mergeHistory(result, [{ id: "first", items: [] }], true);
+  assert.deepEqual(
+    older.map((x) => x.id),
+    ["first", "older", "recent"],
+  );
+  assert.deepEqual(
+    mergeItems(
+      [{ id: "b", text: "new" }, { id: "c" }],
+      [{ id: "a" }, { id: "b", text: "historical" }],
+      true,
+    ).map((x) => x.id),
+    ["a", "b", "c"],
+  );
+});
