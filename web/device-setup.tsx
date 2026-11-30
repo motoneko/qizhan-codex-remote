@@ -10,16 +10,31 @@ type Props = {
 };
 export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
   const [platforms, setPlatforms] = useState<Obj[]>([]),
-    [platform, setPlatform] = useState(
-      navigator.platform.startsWith("Win") ? "windows-amd64" : "linux-amd64",
-    ),
+    [platform, setPlatform] = useState(""),
     [name, setName] = useState("我的新电脑");
   const [install, setInstall] = useState<Obj | null>(null),
     [state, setState] = useState<Obj | null>(null),
     [error, setError] = useState(""),
+    [statusError, setStatusError] = useState(""),
     [busy, setBusy] = useState(false),
     [now, setNow] = useState(Date.now());
-  const mounted = useRef(true);
+  const mounted = useRef(true),
+    preparing = useRef(false);
+  const packageFile = useRef<{ url: string; filename: string } | null>(null);
+  function discardFile() {
+    if (packageFile.current) URL.revokeObjectURL(packageFile.current.url);
+    packageFile.current = null;
+  }
+  function saveFile() {
+    const file = packageFile.current;
+    if (!file) return;
+    const a = document.createElement("a");
+    a.href = file.url;
+    a.download = file.filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
   useEffect(() => {
     mounted.current = true;
     api("installers")
@@ -29,6 +44,7 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
     return () => {
       mounted.current = false;
       clearInterval(timer);
+      discardFile();
     };
   }, []);
   useEffect(() => {
@@ -41,10 +57,10 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
         );
         if (active) {
           setState(s);
-          setError("");
+          setStatusError("");
         }
       } catch (e: any) {
-        if (active) setError(e.message);
+        if (active) setStatusError(e.message);
       }
     };
     void poll();
@@ -55,7 +71,7 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
     };
   }, [install?.id]);
   const chosen = platforms.find((p) => p.id === platform),
-    windows = platform.startsWith("windows"),
+    windows = (install?.platform || platform).startsWith("windows"),
     seconds = Math.max(
       0,
       Math.ceil(((install?.expires || 0) * 1000 - now) / 1000),
@@ -74,7 +90,18 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
       : install
         ? "等待这台电脑完成安装"
         : "下载后自动检查绑定状态";
+  useEffect(() => {
+    if (expired || paired) discardFile();
+  }, [expired, paired]);
   async function download() {
+    if (preparing.current) return;
+    if (!control) {
+      onUnlock();
+      return;
+    }
+    preparing.current = true;
+    const requestedPlatform = platform,
+      requestedName = name;
     setBusy(true);
     setError("");
     try {
@@ -82,18 +109,27 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
         await api("install/cancel", { id: install.id });
         setInstall(null);
         setState(null);
+        discardFile();
       }
       const response = await fetch("/codex/api/install/download", {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, platform }),
+        body: JSON.stringify({
+          name: requestedName,
+          platform: requestedPlatform,
+        }),
         signal: AbortSignal.timeout(90000),
       });
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "安装包下载失败");
+        const data = await response.json().catch(() => ({}));
+        throw new Error(
+          data.error ||
+            (response.status === 401
+              ? "登录已过期，请重新登录"
+              : "安装包准备失败，请重试"),
+        );
       }
       const bytes = await response.arrayBuffer(),
         checksum = response.headers.get("X-Qizhan-SHA256"),
@@ -106,21 +142,38 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
       if (!id || !expires || hash !== checksum)
         throw new Error("下载完整性校验失败，请重试");
       if (!mounted.current) return;
-      const url = URL.createObjectURL(
+      if (
+        !response.headers.get("Content-Type")?.includes("application/zip") ||
+        bytes.byteLength < 4 ||
+        new Uint8Array(bytes)[0] !== 0x50 ||
+        new Uint8Array(bytes)[1] !== 0x4b
+      )
+        throw new Error("服务器未返回 ZIP 安装包，请重试");
+      discardFile();
+      const filename = `qizhan-${requestedPlatform}-setup.zip`;
+      packageFile.current = {
+        url: URL.createObjectURL(
           new Blob([bytes], { type: "application/zip" }),
         ),
-        a = document.createElement("a");
-      a.href = url;
-      a.download = `qizhan-${platform}-setup.zip`;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      setInstall({ id, expires, checksum, platform, name });
+        filename,
+      };
+      setInstall({
+        id,
+        expires,
+        checksum,
+        platform: requestedPlatform,
+        name: requestedName,
+        filename,
+        size: bytes.byteLength,
+      });
       setState({ status: "waiting" });
+      setStatusError("");
+      // Keep a visible, user-activated save action if automatic downloads are blocked.
+      saveFile();
     } catch (e: any) {
       if (mounted.current) setError(e.message);
     } finally {
+      preparing.current = false;
       if (mounted.current) setBusy(false);
     }
   }
@@ -150,26 +203,33 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
               aria-label="安装系统"
               value={platform}
               onChange={setPlatform}
-              options={platforms.map((p) => ({
-                key: p.id,
-                label: p.label + (p.available ? "" : " · 暂不可用"),
-              }))}
+              disabled={busy || (!!install && !expired)}
+              options={[
+                { key: "", label: "请选择 Codex 实际运行的环境" },
+                ...platforms.map((p) => ({
+                  key: p.id,
+                  label: p.label + (p.available ? "" : " · 暂不可用"),
+                })),
+              ]}
             />
             <label>给设备起个名字</label>
             <Input
               aria-label="新设备名称"
               value={name}
+              disabled={busy || (!!install && !expired)}
               onChange={(e) => setName(e.target.value)}
               maxLength={40}
               placeholder="例如：书房电脑 / 工作 WSL"
             />
             <p className="muted">
-              Windows 桌面和 WSL 是独立环境；两边都要使用时，请分别绑定。
+              在 Windows 终端的 Ubuntu / WSL 中运行 Codex，请选 WSL /
+              Linux；Windows 桌面应用请选 Windows。两边需要分别绑定。
             </p>
             {!control && (
               <>
                 <p>
-                  使用已有手机验证器解锁控制即可，新电脑不用重新绑定验证器。
+                  下载前需要验证身份。验证码来自手机验证器的 Qizhan / Codex
+                  记录；首次设置说明在下方按钮中。
                 </p>
                 <Button onClick={onUnlock}>输入验证码，开始绑定</Button>
               </>
@@ -177,16 +237,16 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
             <Button
               type="primary"
               loading={busy}
-              disabled={
-                !control || !name.trim() || !chosen?.available || busy || paired
-              }
+              disabled={!name.trim() || !chosen?.available || busy || paired}
               onClick={download}
             >
               {paired
                 ? "这台电脑已绑定"
-                : install
-                  ? "重新下载安装包"
-                  : "下载并绑定这台电脑"}
+                : !control
+                  ? "先验证，再下载安装包"
+                  : install
+                    ? "重新下载安装包"
+                    : "下载并绑定这台电脑"}
             </Button>
             {chosen?.available && (
               <small>
@@ -202,9 +262,33 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
         </Card>
         <Card>
           <div className="stack">
-            <Tag color="app-yellow">2 · 在电脑上安装</Tag>
+            <Tag color="app-yellow">2 · 保存并安装</Tag>
+            {install && !expired && !paired && (
+              <div className="download-result" role="status">
+                <strong>ZIP 安装包已准备好</strong>
+                <p>
+                  <code>{install.filename}</code> ·{" "}
+                  {(install.size / 1024 / 1024).toFixed(1)} MB
+                </p>
+                <Button type="primary" onClick={saveFile}>
+                  保存安装包
+                </Button>
+                <p>
+                  没有出现下载文件？点击“保存安装包”，再查看浏览器下载列表。此按钮保存同一份文件，不会重新生成绑定凭据。
+                </p>
+                <p>
+                  解压后应包含{" "}
+                  {windows
+                    ? "install.cmd、install.ps1、qizhan-agent.exe"
+                    : "install.sh、qizhan-agent"}{" "}
+                  和 pairing.json 等文件。
+                </p>
+              </div>
+            )}
             <h2>只需选择项目目录。</h2>
-            {windows ? (
+            {!platform && !install ? (
+              <p>先选择运行 Codex 的环境，这里会显示对应的安装方法。</p>
+            ) : windows ? (
               <>
                 <p>
                   解压整个 ZIP，双击 <code>install.cmd</code>
@@ -249,6 +333,11 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
           <div className="stack" aria-live="polite">
             <Tag color={paired ? "app-green" : "app-orange"}>3 · 等待连接</Tag>
             <h2>{status}</h2>
+            {statusError && (
+              <p className="error" role="alert">
+                {statusError}
+              </p>
+            )}
             {install && (
               <>
                 <p>{install.name}</p>
@@ -275,6 +364,7 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
                     </Button>
                     <Button
                       onClick={() => {
+                        discardFile();
                         setInstall(null);
                         setState(null);
                       }}
@@ -294,6 +384,7 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
                       onClick={async () => {
                         try {
                           await api("install/cancel", { id: install.id });
+                          discardFile();
                           setState({ status: "expired" });
                         } catch (e: any) {
                           setError(e.message);

@@ -479,3 +479,39 @@ textarea:focus {
 .mobile-toolbar[hidden] {
   display: none;
 }
+
+.authenticator-help {
+  line-height: 1.65;
+  font-size: 1rem;
+}
+.authenticator-help summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.authenticator-help p,
+.authenticator-help li {
+  overflow-wrap: anywhere;
+}
+.authenticator-help li + li {
+  margin-top: 0.6rem;
+}
+.download-result {
+  padding: 16px;
+  border: 1px solid var(--animal-border-color);
+  border-radius: 16px;
+  background: var(--animal-bg-color);
+  overflow-wrap: anywhere;
+}
+.download-result p {
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.thread-group {
+  margin-bottom: 18px;
+}
+.thread-group h3 {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin: 14px 0 6px;
+}
