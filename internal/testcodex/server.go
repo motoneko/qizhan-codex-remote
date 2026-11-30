@@ -83,6 +83,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				ts = append(ts, s.turns[i])
 			}
 			result = map[string]any{"data": ts}
+		case "thread/items/list":
+			items := []map[string]any{}
+			for _, turn := range s.turns {
+				if turn["id"] == p["turnId"] {
+					for _, item := range turn["items"].([]any) {
+						items = append(items, map[string]any{"turnId": turn["id"], "item": item})
+					}
+				}
+			}
+			for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+				items[i], items[j] = items[j], items[i]
+			}
+			result = map[string]any{"data": items}
 		case "model/list":
 			result = map[string]any{"data": []any{map[string]string{"id": "fixture-model", "displayName": "Fixture"}}}
 		case "turn/start":

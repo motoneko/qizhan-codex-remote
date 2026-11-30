@@ -88,7 +88,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return Info{a.cfg.Name, runtime.GOOS, "0.2.0", a.cfg.Projects, a.ready, a.diagnostic}
+	return Info{a.cfg.Name, runtime.GOOS, "0.3.0", a.cfg.Projects, a.ready, a.diagnostic}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -428,7 +428,7 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	if rpc.Method == "thread/read" {
 		p["includeTurns"] = false
 	}
-	if rpc.Method == "thread/list" || rpc.Method == "thread/turns/list" {
+	if rpc.Method == "thread/list" || rpc.Method == "thread/turns/list" || rpc.Method == "thread/items/list" {
 		if limit, ok := p["limit"].(float64); !ok || limit > 30 || limit < 1 {
 			p["limit"] = 30
 		}

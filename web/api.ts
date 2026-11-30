@@ -24,7 +24,7 @@ export async function rpc(
   device: string,
   method: string,
   params: Obj = {},
-  command = crypto.randomUUID(),
+  command: string = crypto.randomUUID(),
 ): Promise<Obj> {
   const data = await api("rpc", {
     device,

@@ -1,0 +1,149 @@
+import type { Obj } from "./api";
+export function mergeItems(
+  old: Obj[] = [],
+  incoming: Obj[] = [],
+  prepend = false,
+): Obj[] {
+  const byID = new Map(old.map((item) => [item.id, item]));
+  for (const item of incoming)
+    byID.set(item.id, { ...byID.get(item.id), ...item });
+  const order = prepend ? [...incoming, ...old] : [...old, ...incoming];
+  return [...new Set(order.map((item) => item.id))].map((id) => byID.get(id)!);
+}
+export function mergeHistory(
+  old: Obj[],
+  incoming: Obj[],
+  older = false,
+): Obj[] {
+  const map = new Map(old.map((turn) => [turn.id, turn]));
+  for (const turn of incoming) {
+    const previous = map.get(turn.id);
+    map.set(turn.id, {
+      ...previous,
+      ...turn,
+      items:
+        previous?.itemsLoaded && turn.itemsView !== "full"
+          ? mergeItems(previous.items, turn.items)
+          : turn.items || [],
+      itemsLoaded: previous?.itemsLoaded || turn.itemsView === "full",
+    });
+  }
+  const order = older ? [...incoming, ...old] : [...old, ...incoming];
+  return [...new Set(order.map((turn) => turn.id))].map((id) => map.get(id)!);
+}
+// Events may arrive before history or item/started. Materialize placeholders and
+// update them in place so streaming text is not lost or moved to the end.
+export function applyTimelineEvent(
+  turns: Obj[],
+  method: string,
+  p: Obj,
+): Obj[] {
+  const id = p.turnId || p.turn?.id;
+  if (!id) return turns;
+  const supported =
+    method.startsWith("turn/") ||
+    method.startsWith("item/") ||
+    method === "error";
+  if (!supported) return turns;
+  const exists = turns.some((t) => t.id === id);
+  const rows = exists
+    ? turns
+    : [...turns, { id, status: "inProgress", items: [], itemsLoaded: true }];
+  return rows.map((turn) => {
+    if (turn.id !== id) return turn;
+    if (method === "turn/started" || method === "turn/completed")
+      return {
+        ...turn,
+        ...p.turn,
+        items: mergeItems(turn.items, p.turn?.items),
+        itemsLoaded: turn.itemsLoaded,
+      };
+    if (method === "turn/plan/updated")
+      return { ...turn, plan: p.plan, planExplanation: p.explanation };
+    if (method === "turn/diff/updated") return { ...turn, diff: p.diff };
+    if (method === "error")
+      return {
+        ...turn,
+        error: p.error,
+        status: p.willRetry ? turn.status : "failed",
+      };
+    if (method === "item/started" || method === "item/completed") {
+      const existing = turn.items?.find((it: Obj) => it.id === p.item?.id);
+      const item =
+        method === "item/started" && existing
+          ? { ...p.item, ...existing }
+          : p.item;
+      return item ? { ...turn, items: mergeItems(turn.items, [item]) } : turn;
+    }
+    if (!p.itemId) return turn;
+    const item = turn.items?.find((it: Obj) => it.id === p.itemId);
+    let update: Obj | undefined;
+    if (method === "item/agentMessage/delta" || method === "item/plan/delta")
+      update = {
+        type: method === "item/plan/delta" ? "plan" : "agentMessage",
+        ...item,
+        text: (item?.text || "") + (p.delta || ""),
+      };
+    if (method === "item/commandExecution/outputDelta")
+      update = {
+        type: "commandExecution",
+        status: "inProgress",
+        ...item,
+        aggregatedOutput: (item?.aggregatedOutput || "") + (p.delta || ""),
+      };
+    if (
+      method === "item/reasoning/summaryTextDelta" ||
+      method === "item/reasoning/summaryPartAdded"
+    ) {
+      const index = p.summaryIndex;
+      if (!Number.isInteger(index) || index < 0 || index > 1000) return turn;
+      const summary = [...(item?.summary || [])];
+      summary[index] = (summary[index] || "") + (p.delta || "");
+      update = { type: "reasoning", ...item, summary };
+    }
+    if (method === "item/fileChange/outputDelta")
+      update = {
+        type: "fileChange",
+        ...item,
+        output: (item?.output || "") + (p.delta || ""),
+      };
+    if (method === "item/fileChange/patchUpdated")
+      update = { type: "fileChange", ...item, changes: p.changes };
+    if (method === "item/mcpToolCall/progress")
+      update = {
+        type: "mcpToolCall",
+        ...item,
+        progress: p.message || p.status,
+      };
+    return update
+      ? {
+          ...turn,
+          items: mergeItems(turn.items, [{ ...update, id: p.itemId }]),
+        }
+      : turn;
+  });
+}
+export const status = (value: any): string =>
+  (
+    ({
+      active: "运行中",
+      idle: "空闲",
+      notLoaded: "未加载",
+      systemError: "异常",
+      completed: "完成",
+      inProgress: "执行中",
+      in_progress: "执行中",
+      pending: "待执行",
+      failed: "失败",
+      interrupted: "已中断",
+      declined: "已拒绝",
+      cancelled: "已取消",
+    }) as Obj
+  )[typeof value === "string" ? value : value?.type] || "状态未上报";
+export function duration(ms: any): string {
+  return typeof ms === "number" && ms >= 0
+    ? ms < 1000
+      ? `${Math.round(ms)} ms`
+      : `${(ms / 1000).toFixed(1)} 秒`
+    : "";
+}
