@@ -48,7 +48,7 @@ export function applyTimelineEvent(
   const exists = turns.some((t) => t.id === id);
   const rows = exists
     ? turns
-    : [...turns, { id, status: "inProgress", items: [], itemsLoaded: true }];
+    : [...turns, { id, status: "inProgress", items: [], itemsLoaded: false }];
   return rows.map((turn) => {
     if (turn.id !== id) return turn;
     if (method === "turn/started" || method === "turn/completed")
@@ -146,4 +146,18 @@ export function duration(ms: any): string {
       ? `${Math.round(ms)} ms`
       : `${(ms / 1000).toFixed(1)} 秒`
     : "";
+}
+
+export function turnPreview(turn: Obj): string {
+  if (turn.preview) return turn.preview;
+  const user = turn.items?.find((item: Obj) => item.type === "userMessage");
+  const text =
+    user?.content?.map((item: Obj) => item.text || "").join(" ") ||
+    turn.items?.findLast((item: Obj) => item.type === "agentMessage")?.text;
+  return (
+    text?.replace(/\s+/g, " ").slice(0, 140) ||
+    (turn.status === "inProgress"
+      ? "任务正在执行，展开查看每次调用"
+      : "展开查看本轮消息与调用过程")
+  );
 }

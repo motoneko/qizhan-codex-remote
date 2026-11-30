@@ -209,7 +209,11 @@ try {
   await p.getByRole("option", { name: "当前已打开", exact: true }).click();
   await p.locator(".directory-toggle[aria-expanded=false]").first().click();
   await p.getByRole("button", { name: /终端中已打开的旧会话/ }).click();
-  await p.getByText("本机终端会话内容", { exact: true }).waitFor();
+  await p.locator('.turn-toggle[aria-expanded="false"]').click();
+  await p
+    .locator(".turn-content")
+    .getByText("本机终端会话内容", { exact: true })
+    .waitFor();
   await p.getByRole("button", { name: /临时任务/ }).click();
   await p.getByText(/当前 Codex 不提供此类会话的历史读取接口/).waitFor();
   assert.equal(
