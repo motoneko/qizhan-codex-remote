@@ -57,6 +57,28 @@ try {
   assert.notEqual(bg, "rgba(0, 0, 0, 0)");
   assert.notEqual(bg, "rgb(255, 255, 255)");
   await page.getByRole("button", { name: "只读模式", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByText("第一次使用？验证码从哪里来？", { exact: true })
+    .waitFor({ timeout: 1500 });
+  await dialog
+    .getByText("第一次使用？验证码从哪里来？", { exact: true })
+    .click();
+  await dialog.getByText(/它不是站点密码/).waitFor({ timeout: 500 });
+  const invalidCode = (route) =>
+    route.fulfill({
+      status: 403,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "验证码无效或已使用" }),
+    });
+  await page.route("**/codex/api/unlock", invalidCode);
+  await page.getByRole("textbox", { name: "动态验证码" }).fill("000000");
+  await page.getByRole("button", { name: "解锁远程控制", exact: true }).click();
+  await dialog
+    .getByRole("alert")
+    .filter({ hasText: "验证码无效或已使用" })
+    .waitFor();
+  await page.unroute("**/codex/api/unlock", invalidCode);
   await page.getByRole("textbox", { name: "动态验证码" }).fill(totp());
   await page.getByRole("button", { name: "解锁远程控制", exact: true }).click();
   await page.getByRole("button", { name: "立即锁定控制" }).waitFor();
@@ -108,12 +130,29 @@ try {
   await page.getByRole("combobox", { name: "安装系统" }).click();
   await page.getByRole("option").filter({ hasText: "Windows 10/11" }).click();
   assert.equal(await page.locator("main > .error").count(), 0);
+  let downloadRequests = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/codex/api/install/download")) downloadRequests++;
+  });
   const canceledDownload = page.waitForEvent("download");
   await page
     .getByRole("button", { name: "下载并绑定这台电脑", exact: true })
     .click();
   const canceled = await canceledDownload;
   assert.equal(canceled.suggestedFilename(), "qizhan-windows-amd64-setup.zip");
+  const fallbackDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "保存安装包", exact: true }).click();
+  const fallback = await fallbackDownload;
+  assert.equal(fallback.suggestedFilename(), canceled.suggestedFilename());
+  assert.deepEqual(
+    await readFile(await fallback.path()),
+    await readFile(await canceled.path()),
+  );
+  assert.equal(
+    downloadRequests,
+    1,
+    "saving again must reuse the same pairing package",
+  );
   await page.getByRole("button", { name: "取消本次绑定", exact: true }).click();
   await page
     .getByRole("heading", { name: "安装包已过期或取消", exact: true })

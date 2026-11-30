@@ -106,6 +106,23 @@ func (a *Agent) inScope(path string) bool {
 		if e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 			return true
 		}
+		// WSL's Windows mounts can resolve differently cased paths to the same
+		// directory while filepath.Rel still compares them case-sensitively.
+		// Compare filesystem identities, never lowercase paths on Linux: distinct
+		// case-sensitive siblings and symlink escapes must remain out of scope.
+		rootInfo, err := os.Stat(root)
+		if err != nil {
+			continue
+		}
+		for parent := real; ; parent = filepath.Dir(parent) {
+			info, err := os.Stat(parent)
+			if err == nil && os.SameFile(rootInfo, info) {
+				return true
+			}
+			if filepath.Dir(parent) == parent {
+				break
+			}
+		}
 	}
 	return false
 }

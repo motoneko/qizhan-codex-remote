@@ -24,6 +24,7 @@ import "./style.css";
 import { api, rpc, Obj } from "./api";
 import { Markdown } from "./markdown";
 import { DeviceSetup } from "./device-setup";
+import { AuthenticatorHelp } from "./authenticator-help";
 const status = (s: any) =>
   (
     ({
@@ -237,6 +238,7 @@ function App() {
   );
   const [control, setControl] = useState(false),
     [code, setCode] = useState(""),
+    [controlError, setControlError] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [connected, setConnected] = useState(true),
@@ -245,6 +247,9 @@ function App() {
     [newChat, setNewChat] = useState(false),
     [search, setSearch] = useState(""),
     [archived, setArchived] = useState(false),
+    [showLoaded, setShowLoaded] = useState(false),
+    [directory, setDirectory] = useState(""),
+    [loadingThreads, setLoadingThreads] = useState(false),
     [project, setProject] = useState(""),
     [model, setModel] = useState(""),
     [models, setModels] = useState<Obj[]>([]),
@@ -260,7 +265,9 @@ function App() {
     eventCursor = useRef(0),
     end = useRef<HTMLDivElement>(null),
     drafts = useRef<Record<string, string>>({}),
-    mounted = useRef(true);
+    mounted = useRef(true),
+    manuallySelected = useRef(false),
+    listRequest = useRef(0);
   const d = devices.find((x) => x.device.id === device),
     online = !!d?.online && !!d?.device.info.ready,
     active = turns.find((t) => t.status === "inProgress"),
@@ -287,25 +294,103 @@ function App() {
     setControl(s.control);
     setPushKey(s.pushKey || "");
   }
+  function selectDevice(id: string) {
+    manuallySelected.current = true;
+    selected.current = id;
+    setDevice(id);
+  }
   async function refreshDevices() {
     const ds = await api("devices");
+    ds.sort((a: Obj, b: Obj) => {
+      const rank = (x: Obj) => (x.online ? (x.device.info.ready ? 2 : 1) : 0);
+      return rank(b) - rank(a) || a.device.name.localeCompare(b.device.name);
+    });
     setDevices(ds);
-    if (!selected.current && ds.length) setDevice(ds[0].device.id);
+    const current = ds.find((x: Obj) => x.device.id === selected.current);
+    const rank = (x: Obj | undefined) =>
+      x?.online ? (x.device.info.ready ? 2 : 1) : 0;
+    if (
+      !current ||
+      (!manuallySelected.current && rank(ds[0]) > rank(current))
+    ) {
+      const next = ds[0]?.device.id || "";
+      selected.current = next;
+      setDevice(next);
+    }
   }
   async function loadThreads(append = false) {
-    if (!device) return;
-    const res = await rpc(device, "thread/list", {
-      limit: 30,
-      archived,
-      modelProviders: [],
-      searchTerm: search || null,
-      cursor: append ? listCursor : null,
-    });
-    if (selected.current !== device) return;
-    setThreads((old) => (append ? [...old, ...res.data] : res.data));
-    setListCursor(res.nextCursor);
+    const seq = ++listRequest.current;
+    if (!device || !online) {
+      setThreads([]);
+      setListCursor(null);
+      setLoadingThreads(false);
+      return;
+    }
+    const valid = () =>
+      selected.current === device && seq === listRequest.current;
+    setLoadingThreads(true);
+    if (!append) {
+      setThreads([]);
+      setListCursor(null);
+    }
+    let cursor = append ? listCursor : null;
+    let rows: Obj[] = append ? threads : [];
+    const seen = new Set<string>();
+    try {
+      // Fetch through empty pages too: the agent filters out unshared directories.
+      // Bound each pass and retain the cursor for very large histories.
+      for (let page = 0; page < 20; page++) {
+        const res = await rpc(
+          device,
+          showLoaded ? "thread/loaded/list" : "thread/list",
+          showLoaded
+            ? { limit: 30, cursor }
+            : {
+                limit: 30,
+                archived,
+                modelProviders: [],
+                sortKey: "updated_at",
+                sortDirection: "desc",
+                useStateDbOnly: true,
+                searchTerm: search || null,
+                cursor,
+              },
+        );
+        if (!valid()) return;
+        let incoming = res.data || [];
+        if (showLoaded) {
+          incoming = [];
+          for (const id of res.data || []) {
+            if (!valid()) return;
+            const detail = await rpc(device, "thread/read", { threadId: id });
+            const t = detail.thread;
+            if (
+              t &&
+              (!search ||
+                `${t.name || ""} ${t.preview || ""}`
+                  .toLocaleLowerCase()
+                  .includes(search.toLocaleLowerCase()))
+            )
+              incoming.push(t);
+          }
+        }
+        if (!valid()) return;
+        const merged = new Map(rows.map((t: Obj) => [t.id, t]));
+        for (const t of incoming) merged.set(t.id, t);
+        rows = [...merged.values()];
+        setThreads(rows);
+        cursor = res.nextCursor || null;
+        setListCursor(cursor);
+        if (!cursor) break;
+        if (seen.has(cursor)) throw new Error("会话分页游标重复，请刷新后重试");
+        seen.add(cursor);
+      }
+    } finally {
+      if (valid()) setLoadingThreads(false);
+    }
   }
   async function history(tid: string, more = false) {
+    if (threadRef.current?.id === tid && threadRef.current.ephemeral) return;
     const res = await rpc(device, "thread/turns/list", {
       threadId: tid,
       limit: 12,
@@ -334,7 +419,7 @@ function App() {
     setDraft(drafts.current[device + t.id] || "");
     setImage("");
     setSidebar(false);
-    if (hydrate) await history(t.id);
+    if (hydrate && !t.ephemeral) await history(t.id);
     await syncPending();
   }
   async function syncPending() {
@@ -371,20 +456,26 @@ function App() {
     setQueue([]);
     eventCursor.current = 0;
     setModel("");
-    if (device)
+    setDirectory("");
+    if (device && online)
       action(async () => {
         await loadThreads();
         await syncPending();
         const r = await rpc(device, "model/list", {});
         setModels(r.data || []);
       });
-  }, [device]);
+    else {
+      setThreads([]);
+      setListCursor(null);
+    }
+  }, [device, online]);
   useEffect(() => {
+    listRequest.current++;
     const timer = setTimeout(() => {
       if (device) action(() => loadThreads());
     }, 350);
     return () => clearTimeout(timer);
-  }, [search, archived]);
+  }, [search, archived, showLoaded]);
   useEffect(() => {
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -479,6 +570,7 @@ function App() {
           setSetup(false);
           setSettings(false);
           setDevices([]);
+          listRequest.current++;
           setThreads([]);
           setTurns([]);
           setPending([]);
@@ -589,7 +681,7 @@ function App() {
           onUnlock={() => setSettings(true)}
           onClose={() => setSetup(false)}
           onSelect={(id) => {
-            setDevice(id);
+            selectDevice(id);
             setSetup(false);
             void refreshDevices();
           }}
@@ -612,12 +704,12 @@ function App() {
                   label: `${x.device.name} · ${x.online ? "在线" : "离线"}`,
                 }))}
                 value={device}
-                onChange={setDevice}
+                onChange={selectDevice}
                 placeholder="尚未配对设备"
               />
               <p className="muted">
                 {d?.device.info.platform} ·{" "}
-                {d?.device.info.ready
+                {online
                   ? "Codex 已连接"
                   : d?.device.info.diagnostic || "等待连接"}
               </p>
@@ -638,10 +730,50 @@ function App() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <Select
+                aria-label="会话范围"
+                value={archived ? "archived" : showLoaded ? "loaded" : "all"}
+                onChange={(v) => {
+                  setArchived(v === "archived");
+                  setShowLoaded(v === "loaded");
+                  setDirectory("");
+                  threadRef.current = null;
+                  setThread(null);
+                  setTurns([]);
+                }}
+                options={[
+                  { key: "all", label: "全部未归档 · 最近更新" },
+                  { key: "loaded", label: "当前已打开" },
+                  { key: "archived", label: "已归档" },
+                ]}
+              />
+              <Select
+                aria-label="项目目录筛选"
+                value={directory}
+                onChange={setDirectory}
+                options={[
+                  { key: "", label: "全部共享项目目录" },
+                  ...Array.from(new Set(threads.map((t) => t.cwd as string)))
+                    .sort()
+                    .map((path) => ({
+                      key: path,
+                      label: `${path} · ${threads.filter((t) => t.cwd === path).length} 个会话`,
+                    })),
+                ]}
+              />
+              <p className="muted">
+                {loadingThreads
+                  ? "正在读取会话与项目目录…"
+                  : `已读取 ${threads.length} 个会话${listCursor ? "，还有更多" : ""}`}
+                。仅显示本设备授权目录内的会话。
+              </p>
+              {showLoaded && (
+                <p className="muted">
+                  当前已打开指连接到同一个 Codex 后台的会话；其他后台、其他 WSL
+                  发行版及 Windows 桌面需分别连接。
+                </p>
+              )}
               <div className="row">
-                <Button size="small" onClick={() => setArchived(!archived)}>
-                  {archived ? "查看活跃会话" : "查看已归档"}
-                </Button>
                 <Button
                   size="small"
                   aria-label="刷新会话"
@@ -652,31 +784,73 @@ function App() {
             </div>
           </Card>
           <nav className="thread-list" aria-label="会话列表">
-            {threads.map((t) => (
-              <Button
-                block
-                key={t.id}
-                type={thread?.id === t.id ? "primary" : "text"}
-                onClick={() => action(() => selectThread(t))}
-              >
-                <span className="thread-name">
-                  {t.name || t.preview?.slice(0, 36) || "未命名会话"}
-                  <small>
-                    {short(t.cwd)} · {status(t.status)}
-                  </small>
-                </span>
-              </Button>
-            ))}
-            {!threads.length && <p className="empty">没有符合条件的会话。</p>}
-            {listCursor && (
+            {Array.from(
+              new Set(
+                threads
+                  .filter((t) => !directory || t.cwd === directory)
+                  .map((t) => t.cwd as string),
+              ),
+            )
+              .sort()
+              .map((path) => (
+                <section className="thread-group" key={path}>
+                  <h3>{path}</h3>
+                  {threads
+                    .filter((t) => t.cwd === path)
+                    .map((t) => (
+                      <Button
+                        block
+                        key={t.id}
+                        type={thread?.id === t.id ? "primary" : "text"}
+                        onClick={() => action(() => selectThread(t))}
+                      >
+                        <span className="thread-name">
+                          {t.name || t.preview?.slice(0, 36) || "未命名会话"}
+                          <small>
+                            {status(t.status)}
+                            {showLoaded ? " · 已打开" : ""}
+                          </small>
+                        </span>
+                      </Button>
+                    ))}
+                </section>
+              ))}
+            {!loadingThreads && !threads.length && (
+              <p className="empty">
+                {!online
+                  ? "先选择在线且 Codex 就绪的设备。"
+                  : archived
+                    ? "这个设备的共享目录内没有匹配的归档会话。Windows 桌面与其他 WSL 环境的归档需切换到对应设备查看。"
+                    : showLoaded
+                      ? "这个后台当前没有匹配且已授权的打开会话。"
+                      : "共享目录内没有符合条件的会话。"}
+              </p>
+            )}
+            {listCursor && !loadingThreads && (
               <Button onClick={() => action(() => loadThreads(true))}>
-                加载更多会话
+                加载更多会话与目录
               </Button>
             )}
           </nav>
         </aside>
         <section className="conversation">
-          {thread ? (
+          {thread?.ephemeral ? (
+            <div className="welcome" role="status">
+              <h2>
+                {thread.name || thread.preview?.slice(0, 36) || "临时会话"}
+              </h2>
+              <p>
+                这是临时（ephemeral）会话。当前 Codex
+                不提供此类会话的历史读取接口，请在原终端查看内容。
+              </p>
+              <p className="muted">
+                会话仍在原后台运行；栖站仅展示其目录和状态，不会将缺失的历史显示成已同步。
+              </p>
+              <p className="path">
+                {thread.cwd} · {status(thread.status)}
+              </p>
+            </div>
+          ) : thread ? (
             <>
               <div className="conversation-head">
                 <div>
@@ -995,15 +1169,22 @@ function App() {
         ))}
       </details>
       <Modal
+        typewriter={false}
         open={settings}
         title="设备与远程控制"
         onClose={() => setSettings(false)}
       >
         <div className="stack">
           <p>
-            栖站登录允许查看；验证器中的动态验证码用于解锁控制，15
-            分钟后自动过期。
+            栖站登录允许查看；手机验证器中的 6
+            位动态码用于解锁控制。解锁有效期为 15 分钟。
           </p>
+          <AuthenticatorHelp />
+          {controlError && (
+            <p className="error" role="alert">
+              {controlError}
+            </p>
+          )}
           {control ? (
             <Button
               onClick={() =>
@@ -1019,26 +1200,41 @@ function App() {
             <>
               <Input
                 aria-label="动态验证码"
-                placeholder="6 位动态验证码"
+                placeholder="手机验证器中的 6 位数字"
+                maxLength={6}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
+                onChange={(e) =>
+                  setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
               />
               <Button
                 type="primary"
                 loading={busy}
-                onClick={() =>
-                  action(async () => {
+                disabled={!/^\d{6}$/.test(code) || busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setControlError("");
+                  try {
                     await api("unlock", { code });
                     setCode("");
                     await session();
-                  })
-                }
+                  } catch (e: any) {
+                    setControlError(e.message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
               >
                 解锁远程控制
               </Button>
             </>
+          )}
+          {control && setup && (
+            <Button type="primary" onClick={() => setSettings(false)}>
+              已解锁，继续下载安装包
+            </Button>
           )}
           <h3>连接与设备</h3>
           <p>
@@ -1050,7 +1246,7 @@ function App() {
               setSetup(true);
             }}
           >
-            下载连接程序
+            前往连接向导
           </Button>
           {devices.map((x) => (
             <div className="row" key={x.device.id}>
@@ -1075,6 +1271,7 @@ function App() {
         </div>
       </Modal>
       <Modal
+        typewriter={false}
         open={newChat}
         title="在电脑上新建会话"
         onClose={() => setNewChat(false)}

@@ -91,3 +91,39 @@ func TestEventBufferBounded(t *testing.T) {
 		t.Fatal("old events not evicted")
 	}
 }
+
+func TestScopeUsesFilesystemCaseIdentity(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "SharedProject")
+	if e := os.MkdirAll(filepath.Join(root, "nested"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	a, e := NewAgent(AgentConfig{Relay: "http://localhost", ID: "case-test", Token: strings.Repeat("t", 64), Projects: []string{root}, Journal: filepath.Join(parent, "journal")})
+	if e != nil {
+		t.Fatal(e)
+	}
+	alias := filepath.Join(parent, "sharedproject")
+	r, _ := os.Stat(root)
+	v, err := os.Stat(alias)
+	if err == nil && os.SameFile(r, v) {
+		// Windows (and WSL on a case-insensitive mount) must accept real aliases.
+		if !a.inScope(filepath.Join(alias, "nested")) {
+			t.Fatal("filesystem alias rejected")
+		}
+	} else {
+		if e := os.MkdirAll(filepath.Join(alias, "nested"), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if a.inScope(filepath.Join(alias, "nested")) {
+			t.Fatal("distinct case-sensitive sibling allowed")
+		}
+	}
+	outside := filepath.Join(parent, "SharedProjectOther")
+	os.MkdirAll(outside, 0700)
+	if a.inScope(outside) {
+		t.Fatal("prefix sibling allowed")
+	}
+	if e := os.Symlink(outside, filepath.Join(root, "escape")); e == nil && a.inScope(filepath.Join(root, "escape")) {
+		t.Fatal("alias fallback permitted symlink escape")
+	}
+}
