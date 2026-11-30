@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { CopyButton } from "./copy-button";
 import type { Obj } from "./api";
 import { Markdown } from "./markdown";
@@ -83,6 +83,64 @@ export function Plan({
     </section>
   );
 }
+function CommandExecution({ item }: { item: Obj }) {
+  const [open, setOpen] = useState(false);
+  const command = item.command || "等待命令信息…";
+  const preview = command.replace(/\s+/g, " ").trim();
+  return (
+    <details
+      className="tool tool-commandExecution"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="command-summary">
+          <span>命令执行</span>
+          <code>
+            {preview.length > 200 ? preview.slice(0, 200) + "…" : preview}
+          </code>
+        </span>
+        <small className="command-status">
+          <span>{status(item.status)}</span>
+          {item.exitCode != null && item.exitCode !== 0 && (
+            <span>退出码 {item.exitCode}</span>
+          )}
+          {item.durationMs != null && <span>{duration(item.durationMs)}</span>}
+        </small>
+      </summary>
+      {open && (
+        <>
+          <div className="message-label">
+            <span>命令</span>
+            <CopyButton text={item.command || ""} label="复制命令" />
+          </div>
+          <pre className="command">
+            <code>{command}</code>
+          </pre>
+          {item.cwd && <p className="path">目录：{item.cwd}</p>}
+          {item.aggregatedOutput != null && (
+            <pre className="command-output">
+              <code>{item.aggregatedOutput || "（无输出）"}</code>
+            </pre>
+          )}
+          <p className="tool-meta">
+            {item.exitCode != null
+              ? `退出码 ${item.exitCode}`
+              : status(item.status)}{" "}
+            {duration(item.durationMs)}
+          </p>
+          {item.error && (
+            <p className="error" role="alert">
+              {typeof item.error === "string"
+                ? item.error
+                : item.error.message || JSON.stringify(item.error)}
+            </p>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
 export function Item({
   item,
   expanded = false,
@@ -150,8 +208,8 @@ export function Item({
         <Markdown text={item.review || ""} />
       </section>
     );
+  if (item.type === "commandExecution") return <CommandExecution item={item} />;
   const labels: Obj = {
-    commandExecution: "命令执行",
     fileChange: "文件修改",
     mcpToolCall: "工具调用",
     dynamicToolCall: "工具调用",
@@ -190,29 +248,7 @@ export function Item({
         </span>
         {item.status && <small>{status(item.status)}</small>}
       </summary>
-      {item.type === "commandExecution" ? (
-        <>
-          <div className="message-label">
-            <span>命令</span>
-            <CopyButton text={item.command || ""} label="复制命令" />
-          </div>
-          <pre className="command">
-            <code>{item.command || "等待命令信息…"}</code>
-          </pre>
-          {item.cwd && <p className="path">目录：{item.cwd}</p>}
-          {item.aggregatedOutput != null && (
-            <pre className="command-output">
-              <code>{item.aggregatedOutput || "（无输出）"}</code>
-            </pre>
-          )}
-          <p className="tool-meta">
-            {item.exitCode != null
-              ? `退出码 ${item.exitCode}`
-              : status(item.status)}{" "}
-            {duration(item.durationMs)}
-          </p>
-        </>
-      ) : item.type === "fileChange" ? (
+      {item.type === "fileChange" ? (
         <>
           {(item.changes || []).map((c: Obj, i: number) => (
             <section className="file-change" key={i}>

@@ -258,7 +258,20 @@ try {
   assert.ok(historyCalls.every((x) => x.itemsView === "summary"));
   assert.equal(itemCalls[0].limit, 20);
   assert.equal(itemCalls[0].sortDirection, "desc");
-  assert.equal(await p.locator(".tool-commandExecution[open]").count(), 1);
+  const historyCommand = historyCard.locator(".tool-commandExecution");
+  assert.equal(await historyCommand.getAttribute("open"), null);
+  assert.match(
+    await historyCommand.locator("summary").innerText(),
+    /python test.py/,
+  );
+  assert.match(await historyCommand.locator("summary").innerText(), /完成/);
+  assert.match(await historyCommand.locator("summary").innerText(), /1.3 秒/);
+  assert.equal(
+    await historyCommand.locator(".command-output, .command").count(),
+    0,
+  );
+  await historyCommand.locator("summary").focus();
+  await p.keyboard.press("Enter");
   assert.match(await p.locator(".command-output").innerText(), /test passed/);
   await p.getByText("退出码 0 1.3 秒").waitFor();
   assert.equal(await p.locator(".tool-fileChange[open]").count(), 1);
@@ -411,14 +424,69 @@ try {
   );
   assert.equal(await liveCard.locator(".message, .tool, .plan").count(), 0);
   await liveCard.locator(".turn-toggle").click();
-  await liveCard
-    .locator(".command-output")
-    .getByText("live output", { exact: true })
-    .waitFor();
+  const liveCommand = liveCard
+    .locator(".tool-commandExecution")
+    .filter({ hasText: "run-live" });
+  await liveCommand.waitFor();
+  assert.equal(await liveCommand.getAttribute("open"), null);
+  assert.equal(await liveCommand.locator(".command-output").count(), 0);
+  liveItems[2].aggregatedOutput += "\noutput while collapsed";
+  liveItems[1].text += "，命令已输出";
+  emit("item/commandExecution/outputDelta", {
+    itemId: "live-cmd",
+    delta: "\noutput while collapsed",
+  });
+  emit("item/agentMessage/delta", {
+    itemId: "live-message",
+    delta: "，命令已输出",
+  });
   await liveCard
     .locator(".turn-content")
-    .getByText("正在处理实时任务", { exact: true })
+    .getByText("正在处理实时任务，命令已输出", { exact: true })
     .waitFor();
+  assert.equal(
+    await liveCommand.getAttribute("open"),
+    null,
+    "streaming must not open a collapsed command",
+  );
+  assert.equal(await liveCommand.locator(".command-output").count(), 0);
+  await liveCommand.locator("summary").click();
+  await liveCommand
+    .locator(".command-output")
+    .getByText("output while collapsed", { exact: false })
+    .waitFor();
+  liveItems[2].aggregatedOutput += "\noutput while expanded";
+  emit("item/commandExecution/outputDelta", {
+    itemId: "live-cmd",
+    delta: "\noutput while expanded",
+  });
+  await liveCommand
+    .locator(".command-output")
+    .getByText("output while expanded", { exact: false })
+    .waitFor();
+  assert.equal(
+    await liveCommand.evaluate((el) => el.open),
+    true,
+    "streaming must preserve manual expansion",
+  );
+  await liveCommand.locator("summary").click();
+  Object.assign(liveItems[2], {
+    status: "failed",
+    exitCode: 1,
+    durationMs: 950,
+  });
+  emit("item/completed", { item: liveItems[2] });
+  await liveCommand
+    .locator("summary")
+    .getByText("退出码 1", { exact: true })
+    .waitFor();
+  assert.match(await liveCommand.locator("summary").innerText(), /失败/);
+  assert.equal(
+    await liveCommand.getAttribute("open"),
+    null,
+    "completion must preserve manual collapse",
+  );
+  assert.equal(await liveCommand.locator(".command-output").count(), 0);
   assert.equal(
     await liveCard.locator(".turn-toggle").getAttribute("aria-expanded"),
     "true",
@@ -438,15 +506,33 @@ try {
     itemId: "live-message",
     delta: "，新内容",
   });
-  await p.getByText("正在处理实时任务，新内容", { exact: true }).waitFor();
+  await p
+    .getByText("正在处理实时任务，命令已输出，新内容", { exact: true })
+    .waitFor();
   assert.ok(await p.locator(".timeline").evaluate((el) => el.scrollTop < 80));
   liveItems.push({
     id: "poll-only-call",
     type: "commandExecution",
-    command: "snapshot-call",
+    command: "snapshot-call --project=" + "x".repeat(240) + "\n--verbose",
     status: "inProgress",
     aggregatedOutput: "终端只读补采的实时输出",
   });
+  const snapshotCommand = liveCard
+    .locator(".tool-commandExecution")
+    .filter({ hasText: "snapshot-call" });
+  await snapshotCommand.waitFor({ timeout: 15000 });
+  assert.equal(
+    await snapshotCommand.getAttribute("open"),
+    null,
+    "commands discovered by polling default to collapsed",
+  );
+  assert.equal(await snapshotCommand.locator(".command-output").count(), 0);
+  assert.equal(
+    await liveCommand.getAttribute("open"),
+    null,
+    "polling must preserve manual collapse",
+  );
+  await snapshotCommand.locator("summary").click();
   await liveCard
     .locator(".command-output")
     .getByText("终端只读补采的实时输出", { exact: true })
@@ -464,10 +550,20 @@ try {
     beforeClosedSync,
   );
   await liveCard.locator(".turn-toggle").click();
+  await snapshotCommand.waitFor();
+  assert.equal(await snapshotCommand.getAttribute("open"), null);
+  await snapshotCommand.locator("summary").click();
   await liveCard
     .locator(".command-output")
     .getByText("终端只读补采的实时输出", { exact: true })
     .waitFor();
+  await snapshotCommand.locator("summary").click();
+  // Collapsing command output can make the viewport reach the bottom again.
+  // Scroll away explicitly before exercising the follow-latest action.
+  await p.locator(".timeline").evaluate((el) => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event("scroll"));
+  });
   await p.getByRole("button", { name: "回到最新", exact: true }).click();
   await p.getByRole("button", { name: "暂停跟随", exact: true }).waitFor();
   await p
@@ -507,6 +603,19 @@ try {
     false,
   );
   assert.ok(await p.locator(".module-nav").isVisible());
+  assert.ok(
+    await snapshotCommand
+      .locator("summary code")
+      .evaluate((el) => el.scrollWidth > el.clientWidth),
+    "long command summaries are truncated on mobile",
+  );
+  const commandBounds = await snapshotCommand.locator("summary").boundingBox();
+  assert.ok(
+    commandBounds &&
+      commandBounds.width > 0 &&
+      commandBounds.x + commandBounds.width <= 390,
+    "command summary fits the mobile viewport",
+  );
   const mobileSend = await p
     .getByRole("button", { name: "补充指令", exact: true })
     .boundingBox();
