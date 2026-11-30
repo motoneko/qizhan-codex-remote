@@ -24,7 +24,7 @@ func New(root string) *Server {
 	return &Server{Root: root, clients: map[*bridge.Socket]bool{}, Calls: map[string]int{}, turns: []map[string]any{{"id": "turn-history", "status": "completed", "items": []any{map[string]any{"id": "history", "type": "agentMessage", "text": "## 本机测试会话\n\n张量 $X \\in \\mathbb{R}^{L \\times d}$。\n\n```python\nprint('hello')\n```\n\n<script>window.xss=true</script>"}}}}}
 }
 func (s *Server) thread() map[string]any {
-	return map[string]any{"id": "fixture-thread", "name": "协议集成测试", "cwd": s.Root, "status": map[string]string{"type": "idle"}, "modelProvider": "fixture", "model": "fixture-model", "gitInfo": map[string]string{"branch": "test"}}
+	return map[string]any{"updatedAt": time.Now().Unix(), "id": "fixture-thread", "name": "协议集成测试", "cwd": s.Root, "status": map[string]string{"type": "idle"}, "modelProvider": "fixture", "model": "fixture-model", "gitInfo": map[string]string{"branch": "test"}}
 }
 func (s *Server) Broadcast(r bridge.RPC) {
 	s.mu.Lock()

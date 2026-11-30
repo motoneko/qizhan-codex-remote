@@ -39,6 +39,7 @@ try {
   );
   await context.request.get(base + "/test/login");
   await page.goto(base + "/codex/");
+  await page.locator(".directory-toggle").first().click();
   await page.getByRole("button", { name: /协议集成测试/ }).waitFor();
   await page.getByRole("button", { name: /协议集成测试/ }).click();
   await page.getByText("本机测试会话", { exact: true }).waitFor();
@@ -106,7 +107,7 @@ try {
   await mkdir("test-results", { recursive: true });
   // Reproduce a previously selected computer being offline before setup opens.
   const unavailableList = async (route) => {
-    if (route.request().postDataJSON()?.rpc?.method === "thread/list") {
+    if (route.request().postDataJSON()?.rpc?.method === "bridge/projects") {
       await route.fulfill({
         status: 503,
         contentType: "application/json",
@@ -267,10 +268,8 @@ try {
     .getByText("已连接栖站", { exact: true })
     .waitFor({ timeout: 15000 });
   await context.request.get(base + "/test/logout");
-  await page
-    .getByRole("alert")
-    .filter({ hasText: "请先登录" })
-    .waitFor({ timeout: 15000 });
+  await page.waitForURL(base + "/", { timeout: 15000 });
+  assert.equal(await page.locator(".module-nav").count(), 0);
   assert.equal(await page.locator(".message").count(), 0);
   assert.deepEqual(errors, []);
   console.log(

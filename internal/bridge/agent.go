@@ -42,6 +42,7 @@ type Agent struct {
 	cmdMu      sync.Mutex
 	scope      map[string]scopeEntry
 	queue      []Queued
+	catalogs   map[string]*projectCatalog
 	events     chan RPC
 }
 
@@ -87,7 +88,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return Info{a.cfg.Name, runtime.GOOS, "0.1.0", a.cfg.Projects, a.ready, a.diagnostic}
+	return Info{a.cfg.Name, runtime.GOOS, "0.2.0", a.cfg.Projects, a.ready, a.diagnostic}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -386,6 +387,12 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	var p map[string]any
 	if json.Unmarshal(rpc.Params, &p) != nil {
 		return *Err("invalid parameters")
+	}
+	if rpc.Method == "bridge/projects" {
+		return a.projectDirectories(ctx, c, p, time.Now())
+	}
+	if rpc.Method == "bridge/project/threads" {
+		return a.projectThreads(p, time.Now())
 	}
 	if rpc.Method == "bridge/state" {
 		a.mu.Lock()

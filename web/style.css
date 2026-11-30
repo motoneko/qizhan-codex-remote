@@ -515,3 +515,68 @@ textarea:focus {
   overflow-wrap: anywhere;
   margin: 14px 0 6px;
 }
+
+.module-nav {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 0 16px;
+  margin-bottom: 14px;
+  max-width: 100%;
+}
+.module-nav a {
+  flex-shrink: 0;
+  padding: 9px 16px;
+  border-radius: 14px;
+  text-decoration: none;
+  color: #6f715e;
+  font-weight: 700;
+  background: #fff9eb;
+  border: 1px solid #ded9c6;
+}
+.module-nav a.active {
+  color: #3f5937;
+  background: #dfe8c9;
+  border-color: #b4c899;
+}
+.module-nav a:hover {
+  background: #e8eddb;
+}
+.directory-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 12px;
+  text-align: left;
+  padding: 12px 8px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.directory-toggle:hover {
+  background: #efe9d9;
+}
+.directory-toggle span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.directory-toggle small {
+  background: #e5ead8;
+  border-radius: 8px;
+  padding: 3px 7px;
+}
+.directory-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0;
+}
+.directory-pagination small {
+  white-space: nowrap;
+}
