@@ -35,8 +35,15 @@ func main() {
 	} else {
 		fs.Parse(nil)
 	}
+	if command == "check-package" {
+		if _, err := bridge.ReadPairingBundle(*bundlePath, time.Now()); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("Package metadata verified for this operating system and processor.")
+		return
+	}
 	if command != "pair" && command != "run" {
-		log.Fatal("usage: qizhan-agent [run|pair] [options]")
+		log.Fatal("usage: qizhan-agent [run|pair|check-package] [options]")
 	}
 	var cfg bridge.AgentConfig
 	if command == "pair" {

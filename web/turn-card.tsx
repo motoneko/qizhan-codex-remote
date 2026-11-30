@@ -3,7 +3,7 @@ import { Button } from "animal-island-ui";
 import { ArrowDownIcon } from "naive-icons";
 import type { Obj } from "./api";
 import { Item, Diff, Plan } from "./message-item";
-import { duration, status, turnPreview } from "./timeline";
+import { duration, status, turnMessages } from "./timeline";
 export function TurnCard({
   turn,
   page = {},
@@ -20,97 +20,133 @@ export function TurnCard({
   onLoad: () => void;
 }) {
   const id = useId();
+  const { users, answers, process, latest } = turnMessages(turn);
+  const running = turn.status === "inProgress";
+  const calls = process.filter(
+    (item) =>
+      !["agentMessage", "reasoning", "plan", "contextCompaction"].includes(
+        item.type,
+      ),
+  ).length;
   return (
-    <section className="turn" data-turn-id={turn.id}>
-      <Button
-        type="text"
-        block
-        className="turn-toggle"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={onToggle}
-        icon={
-          <span className={"turn-chevron" + (open ? " expanded" : "")}>
-            <ArrowDownIcon />
-          </span>
-        }
-      >
-        <span className="turn-summary">
+    <section
+      className={"turn" + (running ? " turn-running" : "")}
+      data-turn-id={turn.id}
+    >
+      <div className="turn-prompts">
+        {users.map((item) => (
+          <Item key={item.id} item={item} />
+        ))}
+      </div>
+      <div className="turn-work">
+        <Button
+          type="text"
+          className="turn-toggle"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={onToggle}
+          icon={
+            <span className={"turn-chevron" + (open ? " expanded" : "")}>
+              <ArrowDownIcon />
+            </span>
+          }
+        >
           <span className="turn-meta">
-            <strong>{status(turn.status)}</strong>
-            {turn.startedAt && (
-              <span>{new Date(turn.startedAt * 1000).toLocaleString()}</span>
+            {running && (
+              <span className="working-indicator" aria-hidden="true" />
             )}
+            <strong>
+              {running
+                ? "执行中"
+                : turn.status === "completed"
+                  ? "已工作"
+                  : status(turn.status)}
+            </strong>
             {turn.durationMs != null && (
               <span>{duration(turn.durationMs)}</span>
             )}
+            {calls > 0 && (
+              <span className="turn-call-count">
+                {page.cursor ? "已加载 " : ""}
+                {calls} 次调用
+              </span>
+            )}
             <span className="turn-toggle-label">
-              {open ? "收起整轮" : "展开整轮"}
+              {open ? "收起过程" : "查看过程"}
             </span>
           </span>
-          <span className="turn-preview">{turnPreview(turn)}</span>
-        </span>
-      </Button>
-      <div id={id} className="turn-content" hidden={!open}>
-        {open && (
-          <>
-            {page.loading && (
-              <p className="muted" role="status">
-                正在加载这一轮的执行记录…
-              </p>
-            )}
-            {page.error && (
-              <div className="error" role="alert">
-                {page.error}
+        </Button>
+        {!open && running && latest?.text && (
+          <div className="live-progress">
+            <Item item={latest} />
+          </div>
+        )}
+        <div id={id} className="turn-content" hidden={!open}>
+          {open && (
+            <>
+              {page.loading && (
+                <p className="muted" role="status">
+                  正在加载这一轮的执行记录…
+                </p>
+              )}
+              {page.error && (
+                <div className="error" role="alert">
+                  {page.error}
+                  <Button
+                    size="small"
+                    disabled={!online || page.loading}
+                    onClick={onLoad}
+                  >
+                    重试读取
+                  </Button>
+                </div>
+              )}
+              {page.loaded && page.cursor && (
                 <Button
                   size="small"
+                  loading={page.loading}
                   disabled={!online || page.loading}
                   onClick={onLoad}
                 >
-                  重试读取
+                  加载这轮更早的记录
                 </Button>
-              </div>
-            )}
-            {page.loaded && page.cursor && (
-              <Button
-                size="small"
-                loading={page.loading}
-                disabled={!online || page.loading}
-                onClick={onLoad}
-              >
-                加载这轮更早的记录
-              </Button>
-            )}
-            {!page.loaded && !page.loading && !page.error && (
-              <p className="muted">设备离线，恢复连接后可读取这一轮。</p>
-            )}
-            {turn.plan && (
-              <Plan steps={turn.plan} explanation={turn.planExplanation} />
-            )}
-            {turn.items?.map((it: Obj) => (
-              <Item key={it.id} item={it} expanded />
-            ))}
-            {page.loaded && !turn.items?.length && (
-              <p className="muted">
-                {turn.status === "inProgress"
-                  ? "任务仍在执行，正在等待调用记录…"
-                  : "这一轮没有可读取的执行记录。"}
-              </p>
-            )}
-            {turn.diff && (
-              <section className="tool">
-                <strong>本轮修改汇总</strong>
-                <Diff text={turn.diff} />
-              </section>
-            )}
-            {turn.error && (
-              <p className="error">
-                {turn.error.message || JSON.stringify(turn.error)}
-              </p>
-            )}
-          </>
-        )}
+              )}
+              {!page.loaded && !page.loading && !page.error && (
+                <p className="muted">设备离线，恢复连接后可读取这一轮。</p>
+              )}
+              {turn.plan && (
+                <Plan steps={turn.plan} explanation={turn.planExplanation} />
+              )}
+              {process.map((item) => (
+                <Item key={item.id} item={item} />
+              ))}
+              {page.loaded && !process.length && (
+                <p className="muted">
+                  {running
+                    ? "任务仍在执行，正在等待调用记录…"
+                    : "这一轮没有额外的执行记录。"}
+                </p>
+              )}
+              {turn.diff && (
+                <details className="tool turn-diff">
+                  <summary>本轮修改汇总</summary>
+                  <Diff text={turn.diff} />
+                </details>
+              )}
+            </>
+          )}
+        </div>
       </div>
+      <div className="turn-answer">
+        {answers.map((item) => (
+          <Item key={item.id} item={item} />
+        ))}
+      </div>
+      {turn.error && (
+        <p className="error" role="alert">
+          {turn.error.message || JSON.stringify(turn.error)}
+        </p>
+      )}
     </section>
   );
 }

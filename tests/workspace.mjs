@@ -130,7 +130,14 @@ try {
     }),
   );
   await p.route("**/codex/api/session", (r) =>
-    r.fulfill({ json: { control } }),
+    r.fulfill({
+      json: {
+        control,
+        controlExpiresAt: control
+          ? Math.floor(Date.now() / 1000) + 7 * 24 * 3600
+          : 0,
+      },
+    }),
   );
   await p.route("**/codex/api/unlock", (r) => {
     assert.equal(r.request().postDataJSON().code, "123456");
@@ -229,10 +236,19 @@ try {
   await historyCard.locator('.turn-toggle[aria-expanded="false"]').waitFor();
   assert.equal(itemCalls.length, 0, "collapsed turns must not read full items");
   assert.equal(
-    await p.locator(".message, .tool, .katex").count(),
+    await p
+      .locator(
+        ".turn-content .message, .turn-content .tool, .turn-content .katex",
+      )
+      .count(),
     0,
     "collapsed turns must not mount details",
   );
+  await historyCard.locator(".turn-prompts .user").waitFor();
+  await historyCard
+    .locator(".turn-answer")
+    .getByRole("heading", { name: "展示完成" })
+    .waitFor();
   await historyCard.locator(".turn-toggle").click();
   await historyCard
     .getByRole("alert")
@@ -274,13 +290,21 @@ try {
   await p.keyboard.press("Enter");
   assert.match(await p.locator(".command-output").innerText(), /test passed/);
   await p.getByText("退出码 0 1.3 秒").waitFor();
-  assert.equal(await p.locator(".tool-fileChange[open]").count(), 1);
+  assert.equal(await p.locator(".tool-fileChange[open]").count(), 0);
+  assert.equal(await p.locator(".diff-added").count(), 0);
+  await p.locator(".tool-fileChange > summary").click();
+  await p.locator(".diff-added").waitFor();
   assert.equal(await p.locator(".diff-added").count(), 1);
   assert.equal(await p.locator(".diff-removed").count(), 1);
-  assert.equal(await p.locator(".tool-mcpToolCall[open]").count(), 1);
+  assert.equal(await p.locator(".tool-mcpToolCall[open]").count(), 0);
+  await p.locator(".tool-mcpToolCall > summary").click();
   await p.getByText("文档工具返回的结果").waitFor();
-  assert.equal(await p.locator(".reasoning[open]").count(), 1);
-  await p.getByText("先核对矩阵维度，再检查边界。").waitFor();
+  assert.equal(await p.locator(".reasoning[open]").count(), 0);
+  await p.locator(".reasoning > summary").click();
+  await p
+    .locator(".reasoning .markdown")
+    .getByText("先核对矩阵维度，再检查边界。")
+    .waitFor();
   assert.ok(
     !(await p.locator("body").innerText()).includes("INTERNAL_NOT_FOR_DISPLAY"),
   );
@@ -299,7 +323,12 @@ try {
   assert.equal(await p.getByRole("heading", { name: "展示完成" }).count(), 1);
   const beforeReopen = itemCalls.length;
   await historyCard.locator(".turn-toggle").click();
-  assert.equal(await historyCard.locator(".message, .tool").count(), 0);
+  assert.equal(
+    await historyCard
+      .locator(".turn-content .message, .turn-content .tool")
+      .count(),
+    0,
+  );
   await historyCard.locator(".turn-toggle").focus();
   await p.keyboard.press("Enter");
   await p.getByText("更早的一条执行记录", { exact: true }).waitFor();
@@ -323,6 +352,7 @@ try {
   assert.ok(await p.getByRole("navigation", { name: "全站导航" }).isVisible());
   await p.getByRole("button", { name: "解锁控制", exact: true }).click();
   await p.getByRole("dialog").waitFor();
+  await p.getByText(/解锁后 7 天内保持有效/).waitFor();
   assert.ok(await p.getByRole("dialog").isVisible());
   await p.getByRole("textbox", { name: "动态验证码" }).fill("123456");
   await p.getByRole("button", { name: "解锁远程控制", exact: true }).click();
@@ -422,7 +452,14 @@ try {
     beforeLive,
     "incoming events must not auto-fetch collapsed turns",
   );
-  assert.equal(await liveCard.locator(".message, .tool, .plan").count(), 0);
+  assert.equal(
+    await liveCard
+      .locator(
+        ".turn-content .message, .turn-content .tool, .turn-content .plan",
+      )
+      .count(),
+    0,
+  );
   await liveCard.locator(".turn-toggle").click();
   const liveCommand = liveCard
     .locator(".tool-commandExecution")
@@ -634,19 +671,38 @@ try {
   await liveCard.locator(".turn-toggle").click();
   const beforeCompleted = itemCalls.filter((x) => x.turnId === "live").length;
   liveTurn.status = "completed";
+  const finalReply = {
+    id: "live-final",
+    type: "agentMessage",
+    phase: "final_answer",
+    text: "这一轮已经完成，结果直接显示。",
+  };
+  liveItems.push(finalReply);
+  emit("item/completed", { item: finalReply });
   emit("turn/completed", {
     turn: { id: "live", status: "completed", items: [] },
   });
   await liveCard
     .locator(".turn-meta strong")
-    .getByText("完成", { exact: true })
+    .getByText("已工作", { exact: true })
     .waitFor();
   await p.getByRole("button", { name: "发送", exact: true }).waitFor();
+  await liveCard
+    .locator(".turn-answer")
+    .getByText("这一轮已经完成，结果直接显示。", { exact: true })
+    .waitFor();
   assert.equal(
     await liveCard.locator(".turn-toggle").getAttribute("aria-expanded"),
     "false",
   );
-  assert.equal(await liveCard.locator(".tool, .message, .plan").count(), 0);
+  assert.equal(
+    await liveCard
+      .locator(
+        ".turn-content .tool, .turn-content .message, .turn-content .plan",
+      )
+      .count(),
+    0,
+  );
   assert.equal(
     itemCalls.filter((x) => x.turnId === "live").length,
     beforeCompleted,

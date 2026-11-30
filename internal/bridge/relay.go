@@ -36,9 +36,12 @@ type link struct {
 	pending map[string]chan Envelope
 }
 type grant struct {
-	Session string
-	Expires int64
+	Session string `json:"session"`
+	Expires int64  `json:"expires"`
 }
+
+const controlLifetime = 7 * 24 * time.Hour
+
 type pairing struct {
 	Hash         string
 	Name         string
@@ -50,6 +53,7 @@ type lease struct {
 	Expires int64
 }
 type State struct {
+	ControlGrants map[string]grant                `json:"controlGrants,omitempty"`
 	Subscriptions map[string]webpush.Subscription `json:"subscriptions,omitempty"`
 	Devices       map[string]*Device              `json:"devices"`
 	LastTOTP      int64                           `json:"lastTOTP"`
@@ -87,6 +91,10 @@ func NewRelay(stateFile, origin, gateway, totp, webDir string) (*Relay, error) {
 	if r.State.Devices == nil {
 		r.State.Devices = map[string]*Device{}
 	}
+	if r.State.ControlGrants == nil {
+		r.State.ControlGrants = map[string]grant{}
+	}
+	r.grants = r.State.ControlGrants
 	return r, nil
 }
 func (r *Relay) save() error {
@@ -136,14 +144,20 @@ func (r *Relay) session(req *http.Request) string {
 	return s
 }
 func (r *Relay) control(req *http.Request, session string) bool {
+	return r.controlExpires(req, session) > 0
+}
+func (r *Relay) controlExpires(req *http.Request, session string) int64 {
 	c, e := req.Cookie("qizhan_control")
 	if e != nil {
-		return false
+		return 0
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	g, ok := r.grants[Hash(c.Value)]
-	return ok && g.Session == session && g.Expires > r.now().Unix()
+	if ok && g.Session == session && g.Expires > r.now().Unix() {
+		return g.Expires
+	}
+	return 0
 }
 func (r *Relay) limited(key string, limit int, window int64) bool {
 	r.mu.Lock()
@@ -193,7 +207,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	control := r.control(req, session)
 	if p == "/api/session" && req.Method == "GET" {
-		JSON(w, 200, map[string]any{"control": control, "pushKey": os.Getenv("QIZHAN_VAPID_PUBLIC")})
+		JSON(w, 200, map[string]any{"control": control, "controlExpiresAt": r.controlExpires(req, session), "pushKey": os.Getenv("QIZHAN_VAPID_PUBLIC")})
 		return
 	}
 	if p == "/api/unlock" && req.Method == "POST" {
@@ -207,7 +221,16 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if p == "/api/lock" && req.Method == "POST" {
 		if c, e := req.Cookie("qizhan_control"); e == nil {
 			r.mu.Lock()
-			delete(r.grants, Hash(c.Value))
+			key := Hash(c.Value)
+			if previous, ok := r.grants[key]; ok && previous.Session == session {
+				delete(r.grants, key)
+				if r.save() != nil {
+					r.grants[key] = previous
+					r.mu.Unlock()
+					Fail(w, 500, "无法保存锁定状态，请重试")
+					return
+				}
+			}
 			r.mu.Unlock()
 		}
 		http.SetCookie(w, &http.Cookie{Name: "qizhan_control", Value: "", Path: "/codex/", MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(r.origin, "https:"), SameSite: http.SameSiteStrictMode})
@@ -351,22 +374,24 @@ func (r *Relay) unlock(w http.ResponseWriter, req *http.Request, session string)
 	}
 	old := r.State.LastTOTP
 	r.State.LastTOTP = step
-	if r.save() != nil {
-		r.State.LastTOTP = old
-		r.mu.Unlock()
-		Fail(w, 500, "无法保存验证状态")
-		return
-	}
 	token := Token()
 	for k, g := range r.grants {
 		if g.Expires <= r.now().Unix() {
 			delete(r.grants, k)
 		}
 	}
-	r.grants[Hash(token)] = grant{session, r.now().Add(15 * time.Minute).Unix()}
+	expires := r.now().Add(controlLifetime)
+	r.grants[Hash(token)] = grant{session, expires.Unix()}
+	if r.save() != nil {
+		delete(r.grants, Hash(token))
+		r.State.LastTOTP = old
+		r.mu.Unlock()
+		Fail(w, 500, "无法保存验证状态")
+		return
+	}
 	r.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "qizhan_control", Value: token, Path: "/codex/", MaxAge: 900, HttpOnly: true, Secure: strings.HasPrefix(r.origin, "https:"), SameSite: http.SameSiteStrictMode})
-	JSON(w, 200, map[string]bool{"ok": true})
+	http.SetCookie(w, &http.Cookie{Name: "qizhan_control", Value: token, Path: "/codex/", MaxAge: int(controlLifetime.Seconds()), Expires: expires, HttpOnly: true, Secure: strings.HasPrefix(r.origin, "https:"), SameSite: http.SameSiteStrictMode})
+	JSON(w, 200, map[string]any{"ok": true, "controlExpiresAt": expires.Unix()})
 }
 func (r *Relay) enroll(w http.ResponseWriter, req *http.Request) {
 	if req.Header.Get("Origin") != "" {

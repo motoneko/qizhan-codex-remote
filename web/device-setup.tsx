@@ -72,6 +72,7 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
   }, [install?.id]);
   const chosen = platforms.find((p) => p.id === platform),
     windows = (install?.platform || platform).startsWith("windows"),
+    mac = (install?.platform || platform).startsWith("darwin"),
     seconds = Math.max(
       0,
       Math.ceil(((install?.expires || 0) * 1000 - now) / 1000),
@@ -280,7 +281,9 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
                   解压后应包含{" "}
                   {windows
                     ? "install.cmd、install.ps1、qizhan-agent.exe"
-                    : "install.sh、qizhan-agent"}{" "}
+                    : mac
+                      ? "install.command、install-macos.sh、qizhan-agent"
+                      : "install.sh、qizhan-agent"}{" "}
                   和 pairing.json 等文件。
                 </p>
               </div>
@@ -306,6 +309,28 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
                 <small>
                   Windows
                   程序未作商业代码签名，请确认下载来自自己的栖站；无需关闭系统安全防护。
+                </small>
+              </>
+            ) : mac ? (
+              <>
+                <p>在 Mac 上解压整个 ZIP，在解压目录打开终端运行：</p>
+                <pre>
+                  <code>bash ./install-macos.sh</code>
+                </pre>
+                <p>
+                  选择“终端会话”或“桌面应用”，再填写允许访问的项目目录。安装器会用
+                  LaunchAgent 设置连接程序在登录后启动，不需要 sudo。
+                </p>
+                <p>
+                  两种模式分别绑定。若都需要，请分别下载两份安装包，使用不同设备名称。桌面模式会创建{" "}
+                  <strong>Codex - Qizhan Remote.command</strong>{" "}
+                  启动器，等现有任务结束并自行退出桌面后再打开。
+                </p>
+                <small>
+                  支持 Apple Silicon 和
+                  Intel。请选择与机器对应的安装包；文件未做 Apple
+                  公证，如系统拦截，请确认来源后通过“系统设置 →
+                  隐私与安全”允许本次运行。
                 </small>
               </>
             ) : (

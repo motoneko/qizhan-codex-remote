@@ -148,11 +148,12 @@ export function Item({
   item: Obj;
   expanded?: boolean;
 }) {
+  const [toolOpen, setToolOpen] = useState(expanded);
   if (item.type === "userMessage")
     return (
       <article className="message user">
         <div className="message-label">
-          <strong>你</strong>
+          <strong className="sr-only">你</strong>
           <CopyButton
             text={(item.content || [])
               .map((c: Obj) => c.text || "")
@@ -166,9 +167,14 @@ export function Item({
     );
   if (item.type === "agentMessage")
     return (
-      <article className="message">
+      <article
+        className={
+          "message assistant" +
+          (item.phase === "commentary" ? " commentary" : "")
+        }
+      >
         <div className="message-label">
-          <strong>
+          <strong className="sr-only">
             {item.phase === "commentary" ? "Codex · 进度" : "Codex"}
           </strong>
           <CopyButton text={item.text || ""} label="复制回复" />
@@ -181,11 +187,22 @@ export function Item({
     );
   if (item.type === "reasoning")
     return (
-      <details className="tool reasoning" open={expanded}>
-        <summary>推理摘要</summary>
-        <Markdown
-          text={(item.summary || []).join("\n\n") || "尚无可显示的推理摘要。"}
-        />
+      <details
+        className="tool reasoning"
+        open={toolOpen}
+        onToggle={(event) => setToolOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <span>推理摘要</span>
+          <small className="reasoning-preview">
+            {(item.summary || []).join(" ").slice(0, 90)}
+          </small>
+        </summary>
+        {toolOpen && (
+          <Markdown
+            text={(item.summary || []).join("\n\n") || "尚无可显示的推理摘要。"}
+          />
+        )}
       </details>
     );
   if (item.type === "plan")
@@ -240,116 +257,129 @@ export function Item({
     </>
   );
   return (
-    <details className={"tool tool-" + item.type} open={expanded}>
+    <details
+      className={"tool tool-" + item.type}
+      open={toolOpen}
+      onToggle={(event) => setToolOpen(event.currentTarget.open)}
+    >
       <summary>
         <span>
           {labels[item.type] || "其他记录"}
           {toolName ? " · " + toolName : ""}
+          {item.type === "fileChange" && item.changes?.length
+            ? ` · ${item.changes.length} 个文件`
+            : ""}
         </span>
         {item.status && <small>{status(item.status)}</small>}
       </summary>
-      {item.type === "fileChange" ? (
+      {toolOpen && (
         <>
-          {(item.changes || []).map((c: Obj, i: number) => (
-            <section className="file-change" key={i}>
-              <strong>
-                {({ add: "新增", delete: "删除", update: "修改" } as Obj)[
-                  c.kind?.type
-                ] || "修改"}{" "}
-                · {c.path}
-              </strong>
-              {c.kind?.move_path && (
-                <p className="path">移动到 {c.kind.move_path}</p>
+          {item.type === "fileChange" ? (
+            <>
+              {(item.changes || []).map((c: Obj, i: number) => (
+                <section className="file-change" key={i}>
+                  <strong>
+                    {({ add: "新增", delete: "删除", update: "修改" } as Obj)[
+                      c.kind?.type
+                    ] || "修改"}{" "}
+                    · {c.path}
+                  </strong>
+                  {c.kind?.move_path && (
+                    <p className="path">移动到 {c.kind.move_path}</p>
+                  )}
+                  <Diff text={c.diff || ""} />
+                </section>
+              ))}
+              {item.output && <pre>{item.output}</pre>}
+            </>
+          ) : item.type === "mcpToolCall" || item.type === "dynamicToolCall" ? (
+            <>
+              {item.progress && <p role="status">{item.progress}</p>}
+              <details className="tool-arguments" open>
+                <summary>调用参数</summary>
+                <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
+              </details>
+              <Content rows={item.result?.content || item.contentItems || []} />
+              {item.result?.structuredContent && (
+                <pre>
+                  {JSON.stringify(item.result.structuredContent, null, 2)}
+                </pre>
               )}
-              <Diff text={c.diff || ""} />
-            </section>
-          ))}
-          {item.output && <pre>{item.output}</pre>}
-        </>
-      ) : item.type === "mcpToolCall" || item.type === "dynamicToolCall" ? (
-        <>
-          {item.progress && <p role="status">{item.progress}</p>}
-          <details className="tool-arguments" open={expanded}>
-            <summary>调用参数</summary>
-            <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
-          </details>
-          <Content rows={item.result?.content || item.contentItems || []} />
-          {item.result?.structuredContent && (
-            <pre>{JSON.stringify(item.result.structuredContent, null, 2)}</pre>
-          )}
-          {common}
-        </>
-      ) : item.type === "functionCallOutput" ? (
-        <>
-          {typeof item.output === "string" ? (
-            <Markdown text={item.output} />
-          ) : (
-            <pre>{JSON.stringify(item.output, null, 2)}</pre>
-          )}
-        </>
-      ) : item.type === "webSearch" ? (
-        <>
-          <p>搜索：{item.query || item.action?.query || "网页资料"}</p>
-          {(item.results || []).map((r: Obj, i: number) => (
-            <p key={i}>
-              {/^https?:\/\//i.test(r.url || "") ? (
-                <a href={r.url} target="_blank" rel="noreferrer noopener">
-                  {r.title || r.url}
-                </a>
+              {common}
+            </>
+          ) : item.type === "functionCallOutput" ? (
+            <>
+              {typeof item.output === "string" ? (
+                <Markdown text={item.output} />
               ) : (
-                r.title
+                <pre>{JSON.stringify(item.output, null, 2)}</pre>
               )}
-              {r.snippet && <span> — {r.snippet}</span>}
-            </p>
-          ))}
-        </>
-      ) : item.type === "collabAgentToolCall" ? (
-        <>
-          <p>{item.prompt}</p>
-          {Object.entries(item.agentsStates || {}).map(([id, value]) => {
-            const state = value as Obj;
-            return (
-              <div className="subagent" key={id}>
-                <p className="path">
-                  {id} · {status(state.status)}
+            </>
+          ) : item.type === "webSearch" ? (
+            <>
+              <p>搜索：{item.query || item.action?.query || "网页资料"}</p>
+              {(item.results || []).map((r: Obj, i: number) => (
+                <p key={i}>
+                  {/^https?:\/\//i.test(r.url || "") ? (
+                    <a href={r.url} target="_blank" rel="noreferrer noopener">
+                      {r.title || r.url}
+                    </a>
+                  ) : (
+                    r.title
+                  )}
+                  {r.snippet && <span> — {r.snippet}</span>}
                 </p>
-                {state.message && <Markdown text={state.message} />}
-              </div>
-            );
-          })}
-          {common}
-        </>
-      ) : item.type === "subAgentActivity" ? (
-        <p>
-          {item.agentPath} · {item.kind} {item.model}
-        </p>
-      ) : item.type === "imageView" || item.type === "imageGeneration" ? (
-        <>
-          {safeImage(item.result) ? (
-            <img
-              className="message-image"
-              src={safeImage(item.result)}
-              alt="生成图片"
-            />
-          ) : item.type === "imageGeneration" &&
-            typeof item.result === "string" &&
-            /^[A-Za-z0-9+/=\s]+$/.test(item.result) ? (
-            <img
-              className="message-image"
-              src={"data:image/png;base64," + item.result}
-              alt="生成图片"
-            />
-          ) : (
-            <p className="path">
-              图片保存在本机：
-              {item.savedPath || item.path || item.fileId || "路径未上报"}
+              ))}
+            </>
+          ) : item.type === "collabAgentToolCall" ? (
+            <>
+              <p>{item.prompt}</p>
+              {Object.entries(item.agentsStates || {}).map(([id, value]) => {
+                const state = value as Obj;
+                return (
+                  <div className="subagent" key={id}>
+                    <p className="path">
+                      {id} · {status(state.status)}
+                    </p>
+                    {state.message && <Markdown text={state.message} />}
+                  </div>
+                );
+              })}
+              {common}
+            </>
+          ) : item.type === "subAgentActivity" ? (
+            <p>
+              {item.agentPath} · {item.kind} {item.model}
             </p>
+          ) : item.type === "imageView" || item.type === "imageGeneration" ? (
+            <>
+              {safeImage(item.result) ? (
+                <img
+                  className="message-image"
+                  src={safeImage(item.result)}
+                  alt="生成图片"
+                />
+              ) : item.type === "imageGeneration" &&
+                typeof item.result === "string" &&
+                /^[A-Za-z0-9+/=\s]+$/.test(item.result) ? (
+                <img
+                  className="message-image"
+                  src={"data:image/png;base64," + item.result}
+                  alt="生成图片"
+                />
+              ) : (
+                <p className="path">
+                  图片保存在本机：
+                  {item.savedPath || item.path || item.fileId || "路径未上报"}
+                </p>
+              )}
+              {item.revisedPrompt && <Markdown text={item.revisedPrompt} />}
+              <p>{item.failure?.message}</p>
+            </>
+          ) : (
+            <pre>{JSON.stringify(item, null, 2)}</pre>
           )}
-          {item.revisedPrompt && <Markdown text={item.revisedPrompt} />}
-          <p>{item.failure?.message}</p>
         </>
-      ) : (
-        <pre>{JSON.stringify(item, null, 2)}</pre>
       )}
     </details>
   );
