@@ -1172,6 +1172,11 @@ function App() {
         typewriter={false}
         open={settings}
         title="设备与远程控制"
+        footer={
+          <Button onClick={() => setSettings(false)}>
+            {setup ? "返回连接向导" : "关闭"}
+          </Button>
+        }
         onClose={() => setSettings(false)}
       >
         <div className="stack">
@@ -1274,6 +1279,7 @@ function App() {
         typewriter={false}
         open={newChat}
         title="在电脑上新建会话"
+        footer={<Button onClick={() => setNewChat(false)}>取消</Button>}
         onClose={() => setNewChat(false)}
       >
         <div className="stack">
