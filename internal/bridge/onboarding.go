@@ -65,7 +65,7 @@ type clientPlatform struct {
 	Size      int64  `json:"size"`
 }
 
-var clientPlatforms = []clientPlatform{{ID: "windows-amd64", Label: "Windows 10/11 · x64"}, {ID: "linux-amd64", Label: "WSL / Linux · x64"}, {ID: "linux-arm64", Label: "Linux · ARM64"}}
+var clientPlatforms = []clientPlatform{{ID: "windows-amd64", Label: "Windows 10/11 · x64"}, {ID: "linux-amd64", Label: "WSL / Linux · x64"}, {ID: "linux-arm64", Label: "Linux · ARM64"}, {ID: "darwin-arm64", Label: "macOS · Apple Silicon（M 系列）"}, {ID: "darwin-amd64", Label: "macOS · Intel"}}
 
 func (r *Relay) clientPath(id string) string {
 	for _, p := range clientPlatforms {

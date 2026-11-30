@@ -20,18 +20,18 @@ func must(e error) {
 }
 func main() {
 	out := flag.String("out", "bin/installers", "output directory")
-	targets := flag.String("platforms", "windows-amd64,linux-amd64,linux-arm64", "comma-separated supported targets")
+	targets := flag.String("platforms", "windows-amd64,linux-amd64,linux-arm64,darwin-arm64,darwin-amd64", "comma-separated supported targets")
 	flag.Parse()
 	must(os.MkdirAll(*out, 0755))
 	for _, target := range strings.Split(*targets, ",") {
-		if target != "windows-amd64" && target != "linux-amd64" && target != "linux-arm64" {
+		if target != "windows-amd64" && target != "linux-amd64" && target != "linux-arm64" && target != "darwin-arm64" && target != "darwin-amd64" {
 			panic("unsupported platform")
 		}
 		parts := strings.Split(target, "-")
 		stage, e := os.MkdirTemp("", "qizhan-package-")
 		must(e)
 		binaries := map[string]string{"qizhan-agent": "./cmd/agent"}
-		if parts[0] == "windows" {
+		if parts[0] == "windows" || parts[0] == "darwin" {
 			binaries["qizhan-desktop-bridge"] = "./cmd/desktop-bridge"
 		}
 		for name, source := range binaries {
@@ -52,6 +52,10 @@ func main() {
 			for _, name := range []string{"configure-desktop.ps1", "start-desktop.ps1", "install-windows.ps1"} {
 				files[name] = "deploy/" + name
 			}
+		} else if parts[0] == "darwin" {
+			for _, name := range []string{"install-macos.sh", "install.command", "start-macos.sh", "macos-launchagent.sh"} {
+				files[name] = "deploy/installer/" + name
+			}
 		} else {
 			files["install.sh"] = "deploy/installer/install.sh"
 			files["install-linux.sh"] = "deploy/install-linux.sh"
@@ -61,7 +65,7 @@ func main() {
 			b, e := os.ReadFile(source)
 			must(e)
 			mode := os.FileMode(0644)
-			if strings.HasSuffix(name, ".sh") {
+			if strings.HasSuffix(name, ".sh") || strings.HasSuffix(name, ".command") {
 				mode = 0755
 			}
 			must(os.WriteFile(filepath.Join(stage, name), b, mode))

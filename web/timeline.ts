@@ -161,3 +161,28 @@ export function turnPreview(turn: Obj): string {
       : "展开查看本轮消息与调用过程")
   );
 }
+
+// Display conversation messages independently of the lazy execution trace.
+// Older clients omit phase: only their final message in a finished turn is
+// treated as the answer; a live unphased delta remains progress, not a result.
+export function turnMessages(turn: Obj) {
+  const items: Obj[] = turn.items || [];
+  const users = items.filter((item) => item.type === "userMessage");
+  let answers = items.filter(
+    (item) => item.type === "agentMessage" && item.phase === "final_answer",
+  );
+  if (!answers.length && turn.status !== "inProgress") {
+    const last = [...items]
+      .reverse()
+      .find((item) => item.type === "agentMessage");
+    if (last && !last.phase) answers = [last];
+  }
+  const answerIDs = new Set(answers.map((item) => item.id));
+  const process = items.filter(
+    (item) => item.type !== "userMessage" && !answerIDs.has(item.id),
+  );
+  const latest = [...process]
+    .reverse()
+    .find((item) => item.type === "agentMessage");
+  return { users, answers, process, latest };
+}

@@ -211,7 +211,7 @@ try {
   await p.getByRole("button", { name: /终端中已打开的旧会话/ }).click();
   await p.locator('.turn-toggle[aria-expanded="false"]').click();
   await p
-    .locator(".turn-content")
+    .locator(".turn-answer")
     .getByText("本机终端会话内容", { exact: true })
     .waitFor();
   await p.getByRole("button", { name: /临时任务/ }).click();

@@ -110,3 +110,42 @@ test("history sync retains previously paged turns and expanded tool records", ()
     ["a", "b", "c"],
   );
 });
+
+test("conversation answers stay outside the trace, including older unphased history", async () => {
+  const { turnMessages } = await import("../web/timeline.ts");
+  const user = { id: "u", type: "userMessage", content: [{ text: "task" }] };
+  const progress = {
+    id: "p",
+    type: "agentMessage",
+    phase: "commentary",
+    text: "working",
+  };
+  const command = { id: "c", type: "commandExecution" };
+  const answer = {
+    id: "a",
+    type: "agentMessage",
+    phase: "final_answer",
+    text: "done",
+  };
+  const view = turnMessages({
+    status: "completed",
+    items: [user, progress, command, answer],
+  });
+  assert.deepEqual(view.users, [user]);
+  assert.deepEqual(view.answers, [answer]);
+  assert.deepEqual(view.process, [progress, command]);
+  assert.equal(view.latest, progress);
+  const unphased = { ...answer, phase: undefined };
+  assert.deepEqual(
+    turnMessages({ status: "inProgress", items: [user, unphased] }).answers,
+    [],
+  );
+  assert.deepEqual(
+    turnMessages({ status: "completed", items: [user, unphased] }).answers,
+    [unphased],
+  );
+  assert.deepEqual(
+    turnMessages({ status: "completed", items: [user, progress] }).answers,
+    [],
+  );
+});

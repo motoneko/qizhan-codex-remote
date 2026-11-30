@@ -104,7 +104,7 @@ try {
   await page.getByRole("button", { name: "仅批准本次" }).click();
   await page.locator('.turn-toggle[aria-expanded="false"]').last().click();
   await page
-    .locator(".turn-content")
+    .locator(".turn-answer")
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
   await mkdir("test-results", { recursive: true });
@@ -131,6 +131,20 @@ try {
   await page
     .getByRole("textbox", { name: "新设备名称" })
     .fill("下载绑定测试电脑");
+  for (const label of ["Apple Silicon", "Intel"]) {
+    await page.getByRole("combobox", { name: "安装系统" }).click();
+    await page.getByRole("option").filter({ hasText: label }).click();
+    await page.getByText("bash ./install-macos.sh", { exact: true }).waitFor();
+    await page
+      .getByText("Codex - Qizhan Remote.command", { exact: true })
+      .waitFor();
+    assert.equal(
+      await page
+        .getByRole("button", { name: "下载并绑定这台电脑", exact: true })
+        .isEnabled(),
+      true,
+    );
+  }
   await page.getByRole("combobox", { name: "安装系统" }).click();
   await page.getByRole("option").filter({ hasText: "Windows 10/11" }).click();
   assert.equal(await page.locator("main > .error").count(), 0);

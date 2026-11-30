@@ -209,6 +209,7 @@ function App() {
     new URLSearchParams(location.search).has("connect"),
   );
   const [control, setControl] = useState(false),
+    [controlExpiresAt, setControlExpiresAt] = useState(0),
     [code, setCode] = useState(""),
     [controlError, setControlError] = useState(""),
     [error, setError] = useState(""),
@@ -271,6 +272,7 @@ function App() {
   async function session() {
     const s = await api("session");
     setControl(s.control);
+    setControlExpiresAt(s.controlExpiresAt || 0);
     setPushKey(s.pushKey || "");
   }
   function selectDevice(id: string) {
@@ -1689,9 +1691,14 @@ function App() {
       >
         <div className="stack">
           <p>
-            栖站登录允许查看；手机验证器中的 6
-            位动态码用于解锁控制。解锁有效期为 15 分钟。
+            栖站登录允许查看；手机验证器中的 6 位动态码用于解锁控制。解锁后 7
+            天内保持有效，可随时手动锁定；退出栖站后控制权限立即失效。
           </p>
+          {control && controlExpiresAt > 0 && (
+            <p className="control-expiry">
+              自动锁定时间：{new Date(controlExpiresAt * 1000).toLocaleString()}
+            </p>
+          )}
           <AuthenticatorHelp />
           {controlError && (
             <p className="error" role="alert">

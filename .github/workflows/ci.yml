@@ -19,7 +19,7 @@ jobs:
       - run: go vet ./...
       - run: npm ci && npm run build
       - run: node --test tests/timeline.mjs
-      - run: go run ./cmd/package-clients --platforms windows-amd64,linux-amd64
+      - run: go run ./cmd/package-clients --platforms windows-amd64,linux-amd64,darwin-arm64,darwin-amd64
       - run: npx playwright install --with-deps chromium
       - name: Browser integration through real relay and agent
         run: |
@@ -59,13 +59,30 @@ jobs:
             LICENSE
             THIRD_PARTY_NOTICES
             THIRD_PARTY_GO_LICENSES.txt
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - run: go run ./cmd/package-clients --platforms darwin-arm64,darwin-amd64
+      - run: python3 tests/packages.py bin/installers darwin-arm64 darwin-amd64
+      - name: Native macOS installer, LaunchAgent and safe desktop launcher
+        run: python3 tests/macos-installer.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-agents
+          path: bin/installers/darwin-*.zip
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t qizhan-codex-remote:ci .
-      - name: Verify all three installer packages in the production image
+      - name: Verify all five installer packages in the production image
         run: |
           docker create --name installer-files qizhan-codex-remote:ci
           docker cp installer-files:/clients /tmp/qizhan-client-packages
