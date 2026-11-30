@@ -784,6 +784,29 @@ textarea:focus {
 .tool-arguments {
   margin: 12px 0;
 }
+.command-summary {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.command-summary code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--animal-text-color-secondary);
+}
+.command-status {
+  display: grid;
+  gap: 2px;
+  flex-shrink: 0;
+  text-align: right;
+  color: var(--animal-text-color-secondary);
+}
+.tool-commandExecution[open] > summary {
+  margin-bottom: 12px;
+}
 .command-output {
   white-space: pre-wrap;
 }
