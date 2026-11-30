@@ -70,6 +70,18 @@ func main() {
 			bridge.Fail(w, 401, "请先登录")
 			return
 		}
+		if req.URL.Path == "/portal-api/navigation" {
+			bridge.JSON(w, 200, []map[string]string{{"id": "home", "title": "首页", "href": "/"}, {"id": "notes", "title": "Obsidian 笔记", "href": "/notes/"}, {"id": "codex", "title": "Codex 遥控台", "href": "/codex/"}})
+			return
+		}
+		if req.URL.Path == "/portal-api/session" {
+			bridge.JSON(w, 200, map[string]bool{"authenticated": true})
+			return
+		}
+		if req.URL.Path == "/portal-assets/session-guard.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			return
+		}
 		if req.URL.Path == "/test/codex-endpoint" {
 			bridge.JSON(w, 200, map[string]string{"endpoint": "ws" + strings.TrimPrefix(cs.URL, "http")})
 			return

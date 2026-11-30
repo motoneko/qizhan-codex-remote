@@ -1,4 +1,9 @@
 export type Obj = Record<string, any>;
+export function lockPortal() {
+  document.documentElement.style.visibility = "hidden";
+  document.title = "栖站";
+  location.replace("/");
+}
 export const tab = crypto.randomUUID();
 export async function api(path: string, body?: unknown): Promise<any> {
   const response = await fetch("/codex/api/" + path, {
@@ -9,6 +14,7 @@ export async function api(path: string, body?: unknown): Promise<any> {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(50000),
   });
+  if (response.status === 401) lockPortal();
   const data = await response.json();
   if (!response.ok)
     throw new Error(data.error || `请求失败 (${response.status})`);

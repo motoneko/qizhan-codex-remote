@@ -25,6 +25,7 @@ import { api, rpc, Obj } from "./api";
 import { Markdown } from "./markdown";
 import { DeviceSetup } from "./device-setup";
 import { AuthenticatorHelp } from "./authenticator-help";
+import { PortalNavigation } from "./portal-navigation";
 const status = (s: any) =>
   (
     ({
@@ -227,11 +228,13 @@ function Approval({
 function App() {
   const [devices, setDevices] = useState<Obj[]>([]),
     [device, setDevice] = useState(""),
-    [threads, setThreads] = useState<Obj[]>([]),
+    [directories, setDirectories] = useState<Obj[]>([]),
+    [snapshot, setSnapshot] = useState(""),
+    [pages, setPages] = useState<Record<string, Obj>>({}),
+    [expanded, setExpanded] = useState<Record<string, boolean>>({}),
     [thread, setThread] = useState<Obj | null>(null),
     [turns, setTurns] = useState<Obj[]>([]),
-    [cursor, setCursor] = useState<string | null>(null),
-    [listCursor, setListCursor] = useState<string | null>(null);
+    [cursor, setCursor] = useState<string | null>(null);
   const [pushKey, setPushKey] = useState("");
   const [setup, setSetup] = useState(
     new URLSearchParams(location.search).has("connect"),
@@ -318,76 +321,72 @@ function App() {
       setDevice(next);
     }
   }
-  async function loadThreads(append = false) {
+  function clearCatalog() {
+    setDirectories([]);
+    setSnapshot("");
+    setPages({});
+    setExpanded({});
+  }
+  async function loadThreads() {
     const seq = ++listRequest.current;
+    clearCatalog();
     if (!device || !online) {
-      setThreads([]);
-      setListCursor(null);
       setLoadingThreads(false);
       return;
     }
     const valid = () =>
       selected.current === device && seq === listRequest.current;
     setLoadingThreads(true);
-    if (!append) {
-      setThreads([]);
-      setListCursor(null);
-    }
-    let cursor = append ? listCursor : null;
-    let rows: Obj[] = append ? threads : [];
-    const seen = new Set<string>();
     try {
-      // Fetch through empty pages too: the agent filters out unshared directories.
-      // Bound each pass and retain the cursor for very large histories.
-      for (let page = 0; page < 20; page++) {
-        const res = await rpc(
-          device,
-          showLoaded ? "thread/loaded/list" : "thread/list",
-          showLoaded
-            ? { limit: 30, cursor }
-            : {
-                limit: 30,
-                archived,
-                modelProviders: [],
-                sortKey: "updated_at",
-                sortDirection: "desc",
-                useStateDbOnly: true,
-                searchTerm: search || null,
-                cursor,
-              },
+      const result = await rpc(device, "bridge/projects", {
+        mode: archived ? "archived" : showLoaded ? "loaded" : "active",
+        search,
+      });
+      if (!valid()) return;
+      setDirectories(result.directories || []);
+      setSnapshot(result.snapshot || "");
+    } catch (e: any) {
+      if (valid())
+        throw new Error(
+          e.message === "unsupported operation"
+            ? "这台设备的连接程序需要更新，请从连接新电脑页面下载新版后更新本机程序。"
+            : e.message,
         );
-        if (!valid()) return;
-        let incoming = res.data || [];
-        if (showLoaded) {
-          incoming = [];
-          for (const id of res.data || []) {
-            if (!valid()) return;
-            const detail = await rpc(device, "thread/read", { threadId: id });
-            const t = detail.thread;
-            if (
-              t &&
-              (!search ||
-                `${t.name || ""} ${t.preview || ""}`
-                  .toLocaleLowerCase()
-                  .includes(search.toLocaleLowerCase()))
-            )
-              incoming.push(t);
-          }
-        }
-        if (!valid()) return;
-        const merged = new Map(rows.map((t: Obj) => [t.id, t]));
-        for (const t of incoming) merged.set(t.id, t);
-        rows = [...merged.values()];
-        setThreads(rows);
-        cursor = res.nextCursor || null;
-        setListCursor(cursor);
-        if (!cursor) break;
-        if (seen.has(cursor)) throw new Error("会话分页游标重复，请刷新后重试");
-        seen.add(cursor);
-      }
     } finally {
       if (valid()) setLoadingThreads(false);
     }
+  }
+  async function loadDirectory(path: string, offset = 0) {
+    const seq = listRequest.current;
+    const valid = () =>
+      selected.current === device && seq === listRequest.current;
+    setPages((old) => ({
+      ...old,
+      [path]: { ...old[path], loading: true, error: "" },
+    }));
+    try {
+      const result = await rpc(device, "bridge/project/threads", {
+        snapshot,
+        cwd: path,
+        cursor: offset ? String(offset) : null,
+      });
+      if (valid())
+        setPages((old) => ({
+          ...old,
+          [path]: { ...result, offset, loading: false },
+        }));
+    } catch (e: any) {
+      if (valid())
+        setPages((old) => ({
+          ...old,
+          [path]: { ...old[path], loading: false, error: e.message },
+        }));
+    }
+  }
+  function toggleDirectory(path: string) {
+    const open = !expanded[path];
+    setExpanded((old) => ({ ...old, [path]: open }));
+    if (open && !pages[path]) void loadDirectory(path);
   }
   async function history(tid: string, more = false) {
     if (threadRef.current?.id === tid && threadRef.current.ephemeral) return;
@@ -465,12 +464,13 @@ function App() {
         setModels(r.data || []);
       });
     else {
-      setThreads([]);
-      setListCursor(null);
+      ++listRequest.current;
+      clearCatalog();
     }
   }, [device, online]);
   useEffect(() => {
     listRequest.current++;
+    clearCatalog();
     const timer = setTimeout(() => {
       if (device) action(() => loadThreads());
     }, 350);
@@ -571,7 +571,7 @@ function App() {
           setSettings(false);
           setDevices([]);
           listRequest.current++;
-          setThreads([]);
+          clearCatalog();
           setTurns([]);
           setPending([]);
           setThread(null);
@@ -667,6 +667,7 @@ function App() {
           />
         </div>
       </header>
+      <PortalNavigation />
       {error && !setup && (
         <div className="error" role="alert">
           {error}
@@ -753,19 +754,17 @@ function App() {
                 onChange={setDirectory}
                 options={[
                   { key: "", label: "全部共享项目目录" },
-                  ...Array.from(new Set(threads.map((t) => t.cwd as string)))
-                    .sort()
-                    .map((path) => ({
-                      key: path,
-                      label: `${path} · ${threads.filter((t) => t.cwd === path).length} 个会话`,
-                    })),
+                  ...directories.map((group) => ({
+                    key: group.path,
+                    label: `${group.path} · ${group.count} 个会话`,
+                  })),
                 ]}
               />
               <p className="muted">
                 {loadingThreads
                   ? "正在读取会话与项目目录…"
-                  : `已读取 ${threads.length} 个会话${listCursor ? "，还有更多" : ""}`}
-                。仅显示本设备授权目录内的会话。
+                  : `${directories.length} 个目录 · ${directories.reduce((n, g) => n + g.count, 0)} 个会话`}
+                。仅显示最近 30 天活跃的授权会话，展开目录后每页显示 5 个。
               </p>
               {showLoaded && (
                 <p className="muted">
@@ -784,52 +783,118 @@ function App() {
             </div>
           </Card>
           <nav className="thread-list" aria-label="会话列表">
-            {Array.from(
-              new Set(
-                threads
-                  .filter((t) => !directory || t.cwd === directory)
-                  .map((t) => t.cwd as string),
-              ),
-            )
-              .sort()
-              .map((path) => (
-                <section className="thread-group" key={path}>
-                  <h3>{path}</h3>
-                  {threads
-                    .filter((t) => t.cwd === path)
-                    .map((t) => (
-                      <Button
-                        block
-                        key={t.id}
-                        type={thread?.id === t.id ? "primary" : "text"}
-                        onClick={() => action(() => selectThread(t))}
+            {directories
+              .filter((group) => !directory || group.path === directory)
+              .map((group) => {
+                const path = group.path,
+                  page = pages[path];
+                return (
+                  <section className="thread-group" key={path}>
+                    <button
+                      className="directory-toggle"
+                      aria-expanded={!!expanded[path]}
+                      onClick={() => toggleDirectory(path)}
+                    >
+                      <span aria-hidden="true">
+                        {expanded[path] ? "▾" : "▸"}
+                      </span>
+                      <span>{path}</span>
+                      <small>{group.count}</small>
+                    </button>
+                    {expanded[path] && (
+                      <div
+                        className="directory-content"
+                        aria-busy={!!page?.loading}
                       >
-                        <span className="thread-name">
-                          {t.name || t.preview?.slice(0, 36) || "未命名会话"}
-                          <small>
-                            {status(t.status)}
-                            {showLoaded ? " · 已打开" : ""}
-                          </small>
-                        </span>
-                      </Button>
-                    ))}
-                </section>
-              ))}
-            {!loadingThreads && !threads.length && (
+                        {page?.loading && (
+                          <p className="muted" role="status">
+                            正在加载会话…
+                          </p>
+                        )}
+                        {page?.error && (
+                          <p className="error" role="alert">
+                            {page.error}
+                            <Button
+                              size="small"
+                              onClick={() =>
+                                void loadDirectory(path, page.offset || 0)
+                              }
+                            >
+                              重试
+                            </Button>
+                          </p>
+                        )}
+                        {(page?.data || []).map((t: Obj) => (
+                          <Button
+                            block
+                            key={t.id}
+                            type={thread?.id === t.id ? "primary" : "text"}
+                            onClick={() => action(() => selectThread(t))}
+                          >
+                            <span className="thread-name">
+                              {t.name ||
+                                t.preview?.slice(0, 36) ||
+                                "未命名会话"}
+                              <small>
+                                {status(t.status)}
+                                {showLoaded ? " · 已打开" : ""}
+                              </small>
+                            </span>
+                          </Button>
+                        ))}
+                        {page &&
+                          !page.loading &&
+                          !page.error &&
+                          !page.data?.length && (
+                            <p className="muted">
+                              没有最近 30 天活跃的会话，请刷新目录。
+                            </p>
+                          )}
+                        {page?.data?.length > 0 && (
+                          <div className="directory-pagination">
+                            <Button
+                              size="small"
+                              disabled={page.loading || !page.offset}
+                              onClick={() =>
+                                void loadDirectory(
+                                  path,
+                                  Math.max(0, page.offset - 5),
+                                )
+                              }
+                            >
+                              上一页
+                            </Button>
+                            <small>
+                              {Math.floor(page.offset / 5) + 1} /{" "}
+                              {Math.max(1, Math.ceil(page.total / 5))}
+                            </small>
+                            <Button
+                              size="small"
+                              disabled={page.loading || !page.nextCursor}
+                              onClick={() =>
+                                void loadDirectory(
+                                  path,
+                                  Number(page.nextCursor),
+                                )
+                              }
+                            >
+                              下一页
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            {!loadingThreads && !directories.length && (
               <p className="empty">
                 {!online
                   ? "先选择在线且 Codex 就绪的设备。"
                   : archived
-                    ? "这个设备的共享目录内没有匹配的归档会话。Windows 桌面与其他 WSL 环境的归档需切换到对应设备查看。"
-                    : showLoaded
-                      ? "这个后台当前没有匹配且已授权的打开会话。"
-                      : "共享目录内没有符合条件的会话。"}
+                    ? "共享目录内没有最近 30 天活跃的归档会话。其他后台的归档需切换到对应设备查看。"
+                    : "共享目录内没有最近 30 天活跃且符合筛选条件的会话。"}
               </p>
-            )}
-            {listCursor && !loadingThreads && (
-              <Button onClick={() => action(() => loadThreads(true))}>
-                加载更多会话与目录
-              </Button>
             )}
           </nav>
         </aside>

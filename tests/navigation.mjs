@@ -46,6 +46,7 @@ try {
     r.fulfill({ json: { events: [], cursor: 0 } }),
   );
   let listCalls = [],
+    pageCalls = [],
     offlineCalls = 0;
   const a = {
       id: "a",
@@ -77,23 +78,46 @@ try {
       m = q.rpc.method;
     if (q.device === "offline") offlineCalls++;
     let result = {};
-    if (m === "thread/list") {
+    if (m === "bridge/projects") {
       listCalls.push(x);
-      if (x.archived) result = { data: [arch], nextCursor: null };
-      else if (!x.cursor) result = { data: [], nextCursor: "page-2" };
-      else if (x.cursor === "page-2")
-        result = { data: [a], nextCursor: "page-3" };
-      else result = { data: [b], nextCursor: null };
-    } else if (m === "thread/loaded/list")
-      result = { data: [opened.id, "ephemeral"], nextCursor: null };
-    else if (m === "thread/read")
       result = {
-        thread:
-          x.threadId === "ephemeral"
-            ? { ...opened, id: "ephemeral", name: "临时任务", ephemeral: true }
-            : opened,
+        snapshot: x.mode,
+        directories:
+          x.mode === "active"
+            ? [
+                { path: "/work/a", count: 8 },
+                { path: "/work/b", count: 1 },
+              ]
+            : [
+                {
+                  path: x.mode === "archived" ? "/work/a" : "/work/b",
+                  count: x.mode === "loaded" ? 2 : 1,
+                },
+              ],
       };
-    else if (m === "thread/turns/list")
+    } else if (m === "bridge/project/threads") {
+      pageCalls.push(x);
+      if (x.snapshot === "archived") result = { data: [arch], total: 1 };
+      else if (x.snapshot === "loaded")
+        result = {
+          data: [
+            opened,
+            { ...opened, id: "ephemeral", name: "临时任务", ephemeral: true },
+          ],
+          total: 2,
+        };
+      else if (x.cwd === "/work/b") result = { data: [b], total: 1 };
+      else
+        result = {
+          data: Array.from({ length: x.cursor ? 3 : 5 }, (_, i) => ({
+            ...a,
+            id: `a${Number(x.cursor || 0) + i}`,
+            name: `项目甲会话 ${Number(x.cursor || 0) + i + 1}`,
+          })),
+          nextCursor: x.cursor ? null : "5",
+          total: 8,
+        };
+    } else if (m === "thread/turns/list")
       result = {
         data: [
           {
@@ -110,28 +134,60 @@ try {
     await r.fulfill({ json: { result } });
   });
   await p.goto(base + "/codex/");
-  await p.getByRole("button", { name: /项目乙会话/ }).waitFor();
+  await p.locator(".thread-group").nth(1).waitFor();
+  await p
+    .getByRole("navigation", { name: "全站导航" })
+    .getByRole("link", { name: "Obsidian 笔记" })
+    .waitFor();
+  assert.equal(
+    await p
+      .getByRole("link", { name: "Codex 遥控台", exact: true })
+      .getAttribute("aria-current"),
+    "page",
+  );
   assert.match(
     await p.getByRole("combobox", { name: "设备", exact: true }).textContent(),
     /在线 WSL/,
   );
   assert.equal(offlineCalls, 0);
-  assert.ok(listCalls.some((x) => x.cursor === "page-3"));
-  assert.ok(
-    listCalls.every(
-      (x) =>
-        x.sortKey === "updated_at" &&
-        Array.isArray(x.modelProviders) &&
-        x.modelProviders.length === 0,
-    ),
+  assert.equal(
+    pageCalls.length,
+    0,
+    "collapsed directories must not fetch thread metadata",
   );
-  assert.equal(await p.locator(".thread-group").count(), 2);
+  assert.equal(await p.locator(".thread-name").count(), 0);
+  assert.equal(
+    await p.locator(".directory-toggle[aria-expanded=false]").count(),
+    2,
+  );
+  const first = p.locator(".thread-group").first();
+  await first.locator(".directory-toggle").click();
+  await first.getByRole("button", { name: /项目甲会话 5/ }).waitFor();
+  assert.equal(await first.locator(".thread-name").count(), 5);
+  await first.getByRole("button", { name: "下一页" }).click();
+  await first.getByRole("button", { name: /项目甲会话 8/ }).waitFor();
+  assert.equal(await first.locator(".thread-name").count(), 3);
+  assert.equal(
+    await first.getByRole("button", { name: /项目甲会话 1/ }).count(),
+    0,
+  );
+  await first.getByRole("button", { name: "上一页" }).click();
+  await first.getByRole("button", { name: /项目甲会话 1/ }).waitFor();
+  assert.equal(await first.locator(".thread-name").count(), 5);
+  await first.locator(".directory-toggle").click();
+  assert.equal(await first.locator(".thread-name").count(), 0);
+  assert.ok(
+    pageCalls.every((x) => x.cwd === "/work/a"),
+    "other directory must remain unloaded",
+  );
   await p.getByRole("combobox", { name: "项目目录筛选" }).click();
   await p.getByRole("option").filter({ hasText: "/work/b" }).click();
   assert.equal(await p.getByRole("button", { name: /项目甲会话/ }).count(), 0);
+  await p.locator(".directory-toggle").click();
   await p.getByRole("button", { name: /项目乙会话/ }).waitFor();
   await p.getByRole("combobox", { name: "会话范围" }).click();
   await p.getByRole("option", { name: "当前已打开", exact: true }).click();
+  await p.locator(".directory-toggle[aria-expanded=false]").first().click();
   await p.getByRole("button", { name: /终端中已打开的旧会话/ }).click();
   await p.getByText("本机终端会话内容", { exact: true }).waitFor();
   await p.getByRole("button", { name: /临时任务/ }).click();
@@ -143,8 +199,9 @@ try {
 
   await p.getByRole("combobox", { name: "会话范围" }).click();
   await p.getByRole("option", { name: "已归档", exact: true }).click();
+  await p.locator(".directory-toggle[aria-expanded=false]").first().click();
   await p.getByRole("button", { name: /已归档项目会话/ }).waitFor();
-  assert.ok(listCalls.some((x) => x.archived === true));
+  assert.ok(listCalls.some((x) => x.mode === "archived"));
   assert.equal(
     await p.getByRole("button", { name: /终端中已打开的旧会话/ }).count(),
     0,
@@ -163,6 +220,7 @@ try {
   );
   await p.getByRole("combobox", { name: "设备", exact: true }).click();
   await p.getByRole("option").filter({ hasText: "在线 WSL" }).click();
+  await p.locator(".directory-toggle[aria-expanded=false]").first().click();
   await p.getByRole("button", { name: /已归档项目会话/ }).waitFor();
   await p.setViewportSize({ width: 390, height: 844 });
   await p.getByRole("button", { name: "设备与会话", exact: true }).click();
@@ -178,7 +236,7 @@ try {
   });
   assert.deepEqual(errors, []);
   console.log(
-    "PASS device online preference/manual selection, empty-page traversal, project groups/filter, loaded terminal history, archived query, mobile",
+    "PASS device online preference/manual selection, collapsed lazy directories, five-row pagination, navigation, project groups/filter, loaded terminal history, archived query, mobile",
   );
 } finally {
   await browser.close();
