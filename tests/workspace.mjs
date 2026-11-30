@@ -23,6 +23,18 @@ try {
     sent = [],
     historyCalls = [],
     itemCalls = [];
+  let failFullItems = true,
+    holdNextItems = false,
+    releaseItems,
+    itemHeld;
+  const itemGate = new Promise((resolve) => {
+    releaseItems = resolve;
+  });
+  const itemReachedGate = new Promise((resolve) => {
+    itemHeld = resolve;
+  });
+  let liveTurn = null,
+    liveItems = [];
   const thread = {
     id: "workspace",
     name: "工作台展示验收",
@@ -146,11 +158,23 @@ try {
       historyCalls.push(x);
       result = {
         data: [
+          ...(liveTurn
+            ? [
+                {
+                  ...liveTurn,
+                  itemsView: "summary",
+                  items: liveItems.filter(
+                    (it) =>
+                      it.type === "userMessage" || it.type === "agentMessage",
+                  ),
+                },
+              ]
+            : []),
           {
             id: "history",
             status: "completed",
             itemsView: "summary",
-            items: [rich.at(-1)],
+            items: [rich[0], rich.at(-1)],
             startedAt: 1800000000,
             durationMs: 2500,
           },
@@ -160,20 +184,33 @@ try {
     }
     if (m === "thread/items/list") {
       itemCalls.push(x);
+      if (failFullItems) {
+        failFullItems = false;
+        return r.fulfill({
+          json: { error: { message: "执行记录暂不可用，请重试" } },
+        });
+      }
+      if (holdNextItems) {
+        holdNextItems = false;
+        itemHeld();
+        await itemGate;
+      }
       result = {
-        data: (x.cursor
-          ? [
-              {
-                id: "earlier",
-                type: "agentMessage",
-                text: "更早的一条执行记录",
-              },
-            ]
-          : rich
+        data: (x.turnId === "live"
+          ? liveItems
+          : x.cursor
+            ? [
+                {
+                  id: "earlier",
+                  type: "agentMessage",
+                  text: "更早的一条执行记录",
+                },
+              ]
+            : rich
         )
           .map((item) => ({ turnId: x.turnId, item }))
           .reverse(),
-        nextCursor: x.cursor ? null : "older-items",
+        nextCursor: x.turnId === "live" || x.cursor ? null : "older-items",
       };
     }
     if (m === "bridge/state") result = { pending: [], queue: [] };
@@ -188,20 +225,48 @@ try {
   await p.goto(base + "/codex/");
   await p.locator(".directory-toggle").click();
   await p.getByRole("button", { name: /工作台展示验收/ }).click();
+  const historyCard = p.locator('[data-turn-id="history"]');
+  await historyCard.locator('.turn-toggle[aria-expanded="false"]').waitFor();
+  assert.equal(itemCalls.length, 0, "collapsed turns must not read full items");
+  assert.equal(
+    await p.locator(".message, .tool, .katex").count(),
+    0,
+    "collapsed turns must not mount details",
+  );
+  await historyCard.locator(".turn-toggle").click();
+  await historyCard
+    .getByRole("alert")
+    .getByText("执行记录暂不可用，请重试", { exact: false })
+    .waitFor();
+  holdNextItems = true;
+  await historyCard
+    .getByRole("button", { name: "重试读取", exact: true })
+    .click();
+  await itemReachedGate;
+  const inFlightCalls = itemCalls.length;
+  await historyCard.locator(".turn-toggle").click();
+  await historyCard.locator(".turn-toggle").click();
+  assert.equal(
+    itemCalls.length,
+    inFlightCalls,
+    "reopening during a request must not duplicate it",
+  );
+  releaseItems();
+  await p.locator(".tool-commandExecution").waitFor();
   await p.getByRole("heading", { name: "展示完成" }).waitFor();
   await p.locator(".tool-commandExecution").waitFor();
   assert.ok(historyCalls.every((x) => x.itemsView === "summary"));
   assert.equal(itemCalls[0].limit, 20);
   assert.equal(itemCalls[0].sortDirection, "desc");
-  await p.locator(".tool-commandExecution summary").click();
+  assert.equal(await p.locator(".tool-commandExecution[open]").count(), 1);
   assert.match(await p.locator(".command-output").innerText(), /test passed/);
   await p.getByText("退出码 0 1.3 秒").waitFor();
-  await p.locator(".tool-fileChange summary").click();
+  assert.equal(await p.locator(".tool-fileChange[open]").count(), 1);
   assert.equal(await p.locator(".diff-added").count(), 1);
   assert.equal(await p.locator(".diff-removed").count(), 1);
-  await p.locator(".tool-mcpToolCall > summary").click();
+  assert.equal(await p.locator(".tool-mcpToolCall[open]").count(), 1);
   await p.getByText("文档工具返回的结果").waitFor();
-  await p.locator(".reasoning summary").click();
+  assert.equal(await p.locator(".reasoning[open]").count(), 1);
   await p.getByText("先核对矩阵维度，再检查边界。").waitFor();
   assert.ok(
     !(await p.locator("body").innerText()).includes("INTERNAL_NOT_FOR_DISPLAY"),
@@ -219,6 +284,17 @@ try {
     .click();
   await p.getByText("更早的一条执行记录", { exact: true }).waitFor();
   assert.equal(await p.getByRole("heading", { name: "展示完成" }).count(), 1);
+  const beforeReopen = itemCalls.length;
+  await historyCard.locator(".turn-toggle").click();
+  assert.equal(await historyCard.locator(".message, .tool").count(), 0);
+  await historyCard.locator(".turn-toggle").focus();
+  await p.keyboard.press("Enter");
+  await p.getByText("更早的一条执行记录", { exact: true }).waitFor();
+  assert.equal(
+    itemCalls.length,
+    beforeReopen,
+    "reopening cached history must not fetch again",
+  );
   await p.getByRole("button", { name: "同步", exact: true }).click();
   await p.getByRole("heading", { name: "展示完成" }).waitFor();
   // Read-only users can prepare a draft and unlock next to the input.
@@ -287,6 +363,23 @@ try {
         params: { threadId: thread.id, turnId: "live", ...params },
       },
     });
+  liveTurn = { id: "live", status: "inProgress", items: [] };
+  liveItems = [
+    {
+      id: "live-user",
+      type: "userMessage",
+      content: [{ type: "text", text: "检查正在执行的每次调用" }],
+    },
+    { id: "live-message", type: "agentMessage", text: "正在处理实时任务" },
+    {
+      id: "live-cmd",
+      type: "commandExecution",
+      command: "run-live",
+      status: "inProgress",
+      aggregatedOutput: "live output",
+    },
+  ];
+  const beforeLive = itemCalls.length;
   emit("turn/started", {
     turn: { id: "live", status: "inProgress", items: [] },
   });
@@ -308,7 +401,28 @@ try {
       modelContextWindow: 1000,
     },
   });
-  await p.getByText("正在处理实时任务", { exact: true }).waitFor();
+  const liveCard = p.locator('[data-turn-id="live"]');
+  await liveCard.locator('.turn-toggle[aria-expanded="false"]').waitFor();
+  await p.getByText(/累计 1,234 tokens/).waitFor();
+  assert.equal(
+    itemCalls.length,
+    beforeLive,
+    "incoming events must not auto-fetch collapsed turns",
+  );
+  assert.equal(await liveCard.locator(".message, .tool, .plan").count(), 0);
+  await liveCard.locator(".turn-toggle").click();
+  await liveCard
+    .locator(".command-output")
+    .getByText("live output", { exact: true })
+    .waitFor();
+  await liveCard
+    .locator(".turn-content")
+    .getByText("正在处理实时任务", { exact: true })
+    .waitFor();
+  assert.equal(
+    await liveCard.locator(".turn-toggle").getAttribute("aria-expanded"),
+    "true",
+  );
   await p.getByText("检验实时事件", { exact: true }).waitFor();
   await p.getByText(/累计 1,234 tokens/).waitFor();
   assert.match(await p.locator(".composer-hint").innerText(), /上下文 50%/);
@@ -319,12 +433,41 @@ try {
     el.dispatchEvent(new Event("scroll"));
   });
   await p.getByRole("button", { name: "回到最新", exact: true }).waitFor();
+  liveItems[1].text += "，新内容";
   emit("item/agentMessage/delta", {
     itemId: "live-message",
     delta: "，新内容",
   });
   await p.getByText("正在处理实时任务，新内容", { exact: true }).waitFor();
   assert.ok(await p.locator(".timeline").evaluate((el) => el.scrollTop < 80));
+  liveItems.push({
+    id: "poll-only-call",
+    type: "commandExecution",
+    command: "snapshot-call",
+    status: "inProgress",
+    aggregatedOutput: "终端只读补采的实时输出",
+  });
+  await liveCard
+    .locator(".command-output")
+    .getByText("终端只读补采的实时输出", { exact: true })
+    .waitFor({ timeout: 15000 });
+  await liveCard.locator(".turn-toggle").click();
+  const beforeClosedSync = itemCalls.filter((x) => x.turnId === "live").length;
+  await p.getByRole("button", { name: "同步", exact: true }).click();
+  assert.equal(
+    await liveCard.locator(".turn-toggle").getAttribute("aria-expanded"),
+    "false",
+  );
+  assert.equal(await liveCard.locator(".tool").count(), 0);
+  assert.equal(
+    itemCalls.filter((x) => x.turnId === "live").length,
+    beforeClosedSync,
+  );
+  await liveCard.locator(".turn-toggle").click();
+  await liveCard
+    .locator(".command-output")
+    .getByText("终端只读补采的实时输出", { exact: true })
+    .waitFor();
   await p.getByRole("button", { name: "回到最新", exact: true }).click();
   await p.getByRole("button", { name: "暂停跟随", exact: true }).waitFor();
   await p
@@ -379,6 +522,27 @@ try {
     path: "test-results/workspace-mobile.png",
     animations: "disabled",
   });
+  await liveCard.locator(".turn-toggle").click();
+  const beforeCompleted = itemCalls.filter((x) => x.turnId === "live").length;
+  liveTurn.status = "completed";
+  emit("turn/completed", {
+    turn: { id: "live", status: "completed", items: [] },
+  });
+  await liveCard
+    .locator(".turn-meta strong")
+    .getByText("完成", { exact: true })
+    .waitFor();
+  await p.getByRole("button", { name: "发送", exact: true }).waitFor();
+  assert.equal(
+    await liveCard.locator(".turn-toggle").getAttribute("aria-expanded"),
+    "false",
+  );
+  assert.equal(await liveCard.locator(".tool, .message, .plan").count(), 0);
+  assert.equal(
+    itemCalls.filter((x) => x.turnId === "live").length,
+    beforeCompleted,
+    "completion must not expand or fetch a closed turn",
+  );
   await p.keyboard.press("Escape");
   await p.locator(".workspace-focused").waitFor({ state: "detached" });
   assert.equal(await p.locator(".workspace-focused").count(), 0);

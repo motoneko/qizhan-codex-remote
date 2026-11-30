@@ -83,7 +83,13 @@ export function Plan({
     </section>
   );
 }
-export function Item({ item }: { item: Obj }) {
+export function Item({
+  item,
+  expanded = false,
+}: {
+  item: Obj;
+  expanded?: boolean;
+}) {
   if (item.type === "userMessage")
     return (
       <article className="message user">
@@ -117,7 +123,7 @@ export function Item({ item }: { item: Obj }) {
     );
   if (item.type === "reasoning")
     return (
-      <details className="tool reasoning">
+      <details className="tool reasoning" open={expanded}>
         <summary>推理摘要</summary>
         <Markdown
           text={(item.summary || []).join("\n\n") || "尚无可显示的推理摘要。"}
@@ -176,7 +182,7 @@ export function Item({ item }: { item: Obj }) {
     </>
   );
   return (
-    <details className={"tool tool-" + item.type}>
+    <details className={"tool tool-" + item.type} open={expanded}>
       <summary>
         <span>
           {labels[item.type] || "其他记录"}
@@ -227,7 +233,7 @@ export function Item({ item }: { item: Obj }) {
       ) : item.type === "mcpToolCall" || item.type === "dynamicToolCall" ? (
         <>
           {item.progress && <p role="status">{item.progress}</p>}
-          <details className="tool-arguments">
+          <details className="tool-arguments" open={expanded}>
             <summary>调用参数</summary>
             <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
           </details>

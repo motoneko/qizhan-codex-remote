@@ -42,6 +42,7 @@ try {
   await page.locator(".directory-toggle").first().click();
   await page.getByRole("button", { name: /协议集成测试/ }).waitFor();
   await page.getByRole("button", { name: /协议集成测试/ }).click();
+  await page.locator('.turn-toggle[aria-expanded="false"]').first().click();
   await page.getByText("本机测试会话", { exact: true }).waitFor();
   assert.equal((await page.locator(".katex").count()) > 0, true);
   assert.equal((await page.locator("pre code").count()) > 0, true);
@@ -101,7 +102,9 @@ try {
     .getByRole("button", { name: "仅批准本次" })
     .waitFor({ timeout: 15000 });
   await page.getByRole("button", { name: "仅批准本次" }).click();
+  await page.locator('.turn-toggle[aria-expanded="false"]').last().click();
   await page
+    .locator(".turn-content")
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
   await mkdir("test-results", { recursive: true });

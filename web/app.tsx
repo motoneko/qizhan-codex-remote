@@ -21,7 +21,6 @@ import {
   MaximizeIcon,
   MinimizeIcon,
   ExpandIcon,
-  ArrowDownIcon,
 } from "naive-icons";
 import "animal-island-ui/style";
 import "./style.css";
@@ -30,13 +29,13 @@ import { Markdown } from "./markdown";
 import { DeviceSetup } from "./device-setup";
 import { AuthenticatorHelp } from "./authenticator-help";
 import { PortalNavigation } from "./portal-navigation";
-import { Item, Diff, Plan } from "./message-item";
+import { TurnCard } from "./turn-card";
 import {
   applyTimelineEvent,
   mergeHistory,
   mergeItems,
   status,
-  duration,
+  turnPreview,
 } from "./timeline";
 import { useWorkspaceView } from "./workspace-view";
 const short = (s: string) => s?.split(/[\\/]/).filter(Boolean).pop() || s;
@@ -177,6 +176,11 @@ function App() {
     [usage, setUsage] = useState<Obj | null>(null);
   const [operation, setOperation] = useState<"rename" | "archive" | null>(null),
     [newName, setNewName] = useState("");
+  const [openTurns, setOpenTurns] = useState<Record<string, boolean>>({});
+  const openTurnsRef = useRef<Record<string, boolean>>({});
+  const itemInFlight = useRef(new Set<string>());
+  const lastHistorySync = useRef(0);
+  const priorActiveTurns = useRef(new Set<string>());
   const [sendNotice, setSendNotice] = useState("");
   const timeline = useRef<HTMLDivElement>(null),
     prependAnchor = useRef<{ height: number; top: number } | null>(null);
@@ -186,6 +190,7 @@ function App() {
     draftRef = useRef("");
   const sendAttempt = useRef<{ key: string; command: string } | null>(null);
   const lastDevice = useRef("");
+  const dsReady = useRef(false);
   const eventVersion = useRef(0),
     selectionEpoch = useRef(0),
     itemRequests = useRef<Record<string, number>>({});
@@ -280,6 +285,10 @@ function App() {
       return rank(b) - rank(a) || a.device.name.localeCompare(b.device.name);
     });
     setDevices(ds);
+    dsReady.current = !!ds.find(
+      (x: Obj) =>
+        x.device.id === selected.current && x.online && x.device.info.ready,
+    );
     const current = ds.find((x: Obj) => x.device.id === selected.current);
     const rank = (x: Obj | undefined) =>
       x?.online ? (x.device.info.ready ? 2 : 1) : 0;
@@ -375,6 +384,9 @@ function App() {
     const epoch = selectionEpoch.current,
       version = eventVersion.current,
       key = tid + ":" + turnId;
+    const flight = `${epoch}:${device}:${key}`;
+    if (itemInFlight.current.has(flight)) return;
+    itemInFlight.current.add(flight);
     const seq = (itemRequests.current[key] || 0) + 1;
     itemRequests.current[key] = seq;
     const valid = () =>
@@ -409,6 +421,9 @@ function App() {
           t.id === turnId
             ? {
                 ...t,
+                preview:
+                  t.preview ||
+                  turnPreview({ ...t, items: [...(t.items || []), ...items] }),
                 items: pageCursor
                   ? mergeItems(t.items, items, true)
                   : eventVersion.current !== version
@@ -430,6 +445,7 @@ function App() {
               ? old[turnId].cursor
               : res.nextCursor || null,
           loaded: true,
+          stale: false,
         },
       }));
     } catch (e: any) {
@@ -445,13 +461,29 @@ function App() {
                 : e.message,
           },
         }));
+    } finally {
+      itemInFlight.current.delete(flight);
     }
   }
-  async function history(tid: string, more = false) {
+  function toggleTurn(turnId: string) {
+    const next = !openTurnsRef.current[turnId];
+    openTurnsRef.current = { ...openTurnsRef.current, [turnId]: next };
+    setOpenTurns(openTurnsRef.current);
+    setFollow(false);
+    if (
+      next &&
+      thread &&
+      online &&
+      (!itemPages[turnId]?.loaded || itemPages[turnId]?.stale)
+    )
+      void loadItems(thread.id, turnId);
+  }
+  async function history(tid: string, more = false, live = false) {
     if (threadRef.current?.id === tid && threadRef.current.ephemeral) return;
+    lastHistorySync.current = Date.now();
     const seq = ++historyRequest.current,
       version = eventVersion.current;
-    setHistoryLoading(true);
+    if (!live) setHistoryLoading(true);
     setHistoryError("");
     try {
       const res = await rpc(device, "thread/turns/list", {
@@ -476,10 +508,42 @@ function App() {
           : mergeHistory(loaded, old),
       );
       setCursor(res.nextCursor || null);
-      if (!more && loaded.length) {
-        const latest = loaded[loaded.length - 1];
-        await loadItems(tid, latest.id);
+      if (!more) {
+        // A sync never opens or fetches a collapsed turn. Invalidate its cache
+        // so reopening can recover any events missed while offline.
+        setItemPages((old) =>
+          Object.fromEntries(
+            Object.entries(old).map(([id, page]) => [
+              id,
+              openTurnsRef.current[id] ||
+              (live &&
+                !priorActiveTurns.current.has(id) &&
+                !loaded.some(
+                  (t: Obj) => t.id === id && t.status === "inProgress",
+                ))
+                ? page
+                : { ...page, stale: true },
+            ]),
+          ),
+        );
+        await Promise.all(
+          loaded
+            .filter(
+              (t: Obj) =>
+                openTurnsRef.current[t.id] &&
+                (!live ||
+                  t.status === "inProgress" ||
+                  priorActiveTurns.current.has(t.id)),
+            )
+            .map((t: Obj) => loadItems(tid, t.id)),
+        );
       }
+      if (!more)
+        priorActiveTurns.current = new Set(
+          loaded
+            .filter((t: Obj) => t.status === "inProgress")
+            .map((t: Obj) => t.id),
+        );
     } catch (e: any) {
       if (threadRef.current?.id === tid && selected.current === device)
         setHistoryError(e.message);
@@ -494,9 +558,12 @@ function App() {
     ++historyRequest.current;
     selectionEpoch.current++;
     eventVersion.current = 0;
+    priorActiveTurns.current.clear();
     threadRef.current = t;
     setThread(t);
     setTurns([]);
+    openTurnsRef.current = {};
+    setOpenTurns({});
     setItemPages({});
     setUsage(null);
     setHistoryError("");
@@ -566,6 +633,8 @@ function App() {
       ++historyRequest.current;
       selectionEpoch.current++;
       setTurns([]);
+      openTurnsRef.current = {};
+      setOpenTurns({});
       setItemPages({});
       setUsage(null);
       setHistoryError("");
@@ -677,6 +746,17 @@ function App() {
           if (reload) {
             if (threadRef.current) await history(threadRef.current.id);
             await syncPending();
+          } else if (
+            !document.hidden &&
+            threadRef.current &&
+            !threadRef.current.ephemeral &&
+            dsReady.current &&
+            Date.now() - lastHistorySync.current >= 5000
+          ) {
+            // A terminal-owned thread may not send this client notifications.
+            // Read summaries to discover new turns; full items only for open,
+            // active turns (plus their final transition to completed).
+            await history(threadRef.current.id, false, true);
           }
         }
         setConnected(true);
@@ -690,6 +770,9 @@ function App() {
           listRequest.current++;
           clearCatalog();
           setTurns([]);
+          openTurnsRef.current = {};
+          setOpenTurns({});
+          setItemPages({});
           setPending([]);
           setThread(null);
           threadRef.current = null;
@@ -1239,72 +1322,21 @@ function App() {
                   </Button>
                 )}
                 {turns.map((t) => (
-                  <section className="turn" key={t.id}>
-                    <div className="turn-heading">
-                      <small>
-                        {status(t.status)}
-                        {t.startedAt
-                          ? " · " +
-                            new Date(t.startedAt * 1000).toLocaleString()
-                          : ""}
-                        {t.durationMs != null
-                          ? " · " + duration(t.durationMs)
-                          : ""}
-                      </small>
-                    </div>
-                    {t.plan && (
-                      <Plan steps={t.plan} explanation={t.planExplanation} />
-                    )}
-                    {(!t.itemsLoaded || itemPages[t.id]?.cursor) && (
-                      <Button
-                        size="small"
-                        loading={itemPages[t.id]?.loading}
-                        disabled={!online || itemPages[t.id]?.loading}
-                        onClick={() =>
-                          void loadItems(
-                            thread.id,
-                            t.id,
-                            itemPages[t.id]?.cursor || null,
-                          )
-                        }
-                      >
-                        {t.itemsLoaded
-                          ? "加载这轮更早的记录"
-                          : "展开完整执行过程"}
-                      </Button>
-                    )}
-                    {itemPages[t.id]?.error && (
-                      <p role="alert" className="error">
-                        {itemPages[t.id].error}
-                        <Button
-                          size="small"
-                          onClick={() =>
-                            void loadItems(
-                              thread.id,
-                              t.id,
-                              itemPages[t.id]?.cursor || null,
-                            )
-                          }
-                        >
-                          重试读取
-                        </Button>
-                      </p>
-                    )}
-                    {t.items?.map((it: Obj) => (
-                      <Item key={it.id} item={it} />
-                    ))}
-                    {t.diff && (
-                      <details className="tool">
-                        <summary>本轮修改汇总</summary>
-                        <Diff text={t.diff} />
-                      </details>
-                    )}
-                    {t.error && (
-                      <p className="error">
-                        {t.error.message || JSON.stringify(t.error)}
-                      </p>
-                    )}
-                  </section>
+                  <TurnCard
+                    key={t.id}
+                    turn={t}
+                    page={itemPages[t.id]}
+                    open={!!openTurns[t.id]}
+                    online={online}
+                    onToggle={() => toggleTurn(t.id)}
+                    onLoad={() =>
+                      void loadItems(
+                        thread.id,
+                        t.id,
+                        itemPages[t.id]?.cursor || null,
+                      )
+                    }
+                  />
                 ))}
                 {pending
                   .filter((p) => p.params?.threadId === thread.id)
