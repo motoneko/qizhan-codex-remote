@@ -1,7 +1,12 @@
 export type Obj = Record<string, any>;
+let portalLocked = false;
 export function lockPortal() {
   document.documentElement.style.visibility = "hidden";
   document.title = "栖站";
+  // Concurrent polling can return several 401s while navigation is in flight.
+  // Replacing the location again aborts the first navigation in Chromium.
+  if (portalLocked) return;
+  portalLocked = true;
   location.replace("/");
 }
 export const tab = crypto.randomUUID();
