@@ -617,8 +617,7 @@ function App() {
   useEffect(() => {
     mounted.current = true;
     action(async () => {
-      await session();
-      await refreshDevices();
+      await Promise.all([session(), refreshDevices()]);
     });
     return () => {
       mounted.current = false;
@@ -655,10 +654,13 @@ function App() {
     }
     if (device && online)
       action(async () => {
-        await loadThreads();
-        await syncPending();
-        const r = await rpc(device, "model/list", {});
-        if (selected.current === device) setModels(r.data || []);
+        await Promise.all([
+          loadThreads(),
+          syncPending(),
+          rpc(device, "model/list", {}).then((r) => {
+            if (selected.current === device) setModels(r.data || []);
+          }),
+        ]);
         if (threadRef.current && !threadRef.current.ephemeral)
           await history(threadRef.current.id);
       });
@@ -680,8 +682,8 @@ function App() {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        await session();
-        await refreshDevices();
+        await Promise.all([session(), refreshDevices()]);
+        if (stop) return;
         if (device) {
           const res = await api(
             `events?device=${encodeURIComponent(device)}&after=${eventCursor.current}`,
@@ -788,7 +790,9 @@ function App() {
         if (!stop) timer = setTimeout(poll, document.hidden ? 10000 : 1500);
       }
     }
-    poll();
+    // Initial session/device bootstrap already runs above. Avoid a second
+    // startup request pair, including another pair on device selection.
+    timer = setTimeout(poll, 1500);
     const wake = () => {
       if (!document.hidden) {
         if (threadRef.current) void history(threadRef.current.id);

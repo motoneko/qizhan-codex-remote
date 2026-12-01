@@ -73,3 +73,21 @@ WSL 默认连接现有 `~/.codex/app-server-control/app-server-control.sock`，�
 详见 [部署与回滚](docs/DEPLOY.md)、[架构和安全](docs/ARCHITECTURE.md)、[验收记录](docs/ACCEPTANCE.md)。网站入口 `/codex/`，需要个人站的签名反向代理，不能把服务直接公开给浏览器。
 
 所有功能变更使用 PR，最新提交的测试、浏览器与容器 CI 全部通过后才允许合并、部署。Windows 桌面的首次重启始终由用户明确批准。
+
+### Remote console loading
+
+The console bundles use content-hashed filenames and build-time Brotli/gzip
+compression. KaTeX, Markdown parsing and syntax highlighting are loaded only when
+conversation text is displayed. The Animal Island theme and Nunito remain;
+Chinese text uses platform fonts instead of downloading full CJK font families.
+The initial module graph is preloaded to avoid an extra module discovery trip.
+Session/device requests and independent device initialization reads run together.
+
+Assets use `private, no-cache` with ETags: browsers revalidate on every use, and
+both gateway and relay authenticate **before** returning 304. HTML, service
+workers, API responses and transcripts remain `no-store`; the worker does not
+cache them. The portal gateway and its HAProxy `remote_cache.py` rule must be
+updated together for this revalidation policy to reach the browser. This update
+requires only the server relay, not reinstalling or restarting desktop agents.
+`tests/performance.mjs` checks the initial size budget, lazy rendering, absence of
+large CJK downloads, real browser revalidation and access after logout.
