@@ -48,10 +48,16 @@ type Socket struct {
 }
 
 func (s *Socket) Write(v any) error {
+	return s.writeSnapshot(func() any { return v })
+}
+
+// Capture mutable state after earlier writers finish. A snapshot created before
+// waiting for the write lock could otherwise overwrite a newer notification.
+func (s *Socket) writeSnapshot(snapshot func() any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.C.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return s.C.WriteJSON(v)
+	return s.C.WriteJSON(snapshot())
 }
 func Token() string {
 	b := make([]byte, 32)
