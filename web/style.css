@@ -1409,3 +1409,27 @@ textarea:focus {
     margin: 6px 0 2px;
   }
 }
+
+@media (max-width: 850px) {
+  .model-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: end;
+  }
+  .model-controls label:first-child {
+    grid-column: 1 / -1;
+  }
+  .model-controls select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .model-controls > button {
+    align-self: stretch;
+    min-width: 0;
+    width: 100%;
+    min-height: 36px;
+    height: auto;
+    white-space: normal;
+  }
+}

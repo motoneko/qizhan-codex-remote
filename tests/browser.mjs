@@ -113,6 +113,83 @@ try {
     .locator(".turn-answer")
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
+  // The real catalog includes Fast; an empty/mock catalog misses the crowded mobile layout.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /模型与推理/ }).click();
+  const mobileSettings = page.getByRole("dialog", { name: "模型、推理与速度" });
+  await mobileSettings
+    .getByRole("button", { name: "开启 Fast", exact: true })
+    .waitFor();
+  await mkdir("test-results", { recursive: true });
+  await page.screenshot({
+    path: "test-results/mobile-fast-controls-before.png",
+    animations: "disabled",
+  });
+  const bounds = await mobileSettings
+    .locator(".model-controls select, .model-controls > button")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const r = node.getBoundingClientRect();
+        return {
+          x: r.x,
+          y: r.y,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      }),
+    );
+  assert.equal(bounds.length, 5);
+  for (let i = 0; i < bounds.length; i++) {
+    const a = bounds[i];
+    assert.ok(
+      a.width >= 80 && a.height >= 30 && a.x >= 0 && a.right <= 390,
+      "mobile controls retain usable hit targets",
+    );
+    for (const b of bounds.slice(i + 1))
+      assert.ok(
+        a.right <= b.x || b.right <= a.x || a.bottom <= b.y || b.bottom <= a.y,
+        "mobile model/reasoning/speed/Fast/command controls must not overlap",
+      );
+  }
+  await mobileSettings
+    .getByRole("combobox", { name: "推理强度", exact: true })
+    .selectOption("high");
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[role="dialog"] [aria-label="推理强度"]')
+        .value === "high",
+  );
+  await mobileSettings
+    .getByRole("button", { name: "开启 Fast", exact: true })
+    .click();
+  await mobileSettings
+    .getByRole("button", { name: "Fast 已开启", exact: true })
+    .waitFor();
+  await mobileSettings
+    .getByRole("button", { name: "Fast 已开启", exact: true })
+    .click();
+  await mobileSettings
+    .getByRole("button", { name: "开启 Fast", exact: true })
+    .waitFor();
+  await mobileSettings
+    .getByRole("combobox", { name: "推理强度", exact: true })
+    .selectOption("low");
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[role="dialog"] [aria-label="推理强度"]')
+        .value === "low",
+  );
+  await mkdir("test-results", { recursive: true });
+  await page.screenshot({
+    path: "test-results/mobile-fast-controls.png",
+    animations: "disabled",
+  });
+  await mobileSettings
+    .getByRole("button", { name: "完成", exact: true })
+    .click();
+  await page.setViewportSize({ width: 1440, height: 1050 });
   // Interactions traverse the real relay and connector, including TOTP and protocol validation.
   const interactionRequests = [];
   page.on("request", (request) => {
@@ -124,9 +201,22 @@ try {
     await composer.fill(text);
     await page.getByRole("button", { name: "发送", exact: true }).click();
   }
+  const reasoningResponse = page.waitForResponse((response) => {
+    if (!response.url().endsWith("/codex/api/rpc")) return false;
+    const rpc = response.request().postDataJSON()?.rpc;
+    return (
+      rpc?.method === "thread/settings/update" && rpc.params.effort === "high"
+    );
+  });
   await page
     .getByRole("combobox", { name: "推理强度", exact: true })
     .selectOption("high");
+  assert.equal((await (await reasoningResponse).json()).error, undefined);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.model-controls-desktop [aria-label="推理强度"]')
+        .value === "high",
+  );
   await page.getByText(/已保存本会话设置/).waitFor();
   assert.equal(
     await page
