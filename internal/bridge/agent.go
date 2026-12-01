@@ -202,12 +202,14 @@ func (a *Agent) codexLoop(ctx context.Context) {
 	}
 }
 func (a *Agent) sendInfo() {
-	info := a.info()
 	a.mu.Lock()
 	s := a.relay
 	a.mu.Unlock()
 	if s != nil {
-		s.Write(Envelope{Kind: "hello", Info: &info})
+		s.writeSnapshot(func() any {
+			info := a.info()
+			return Envelope{Kind: "hello", Info: &info}
+		})
 	}
 }
 func (a *Agent) onEvent(ev RPC) {
