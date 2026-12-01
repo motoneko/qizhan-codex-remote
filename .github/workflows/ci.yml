@@ -32,6 +32,7 @@ jobs:
           npm run test:browser
           node tests/navigation.mjs
           node tests/workspace.mjs
+          node tests/performance.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

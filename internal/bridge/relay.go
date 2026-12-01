@@ -351,7 +351,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	http.StripPrefix("/codex/assets/", http.FileServer(http.Dir(filepath.Join(r.webDir, "assets")))).ServeHTTP(w, req)
+	r.serveAsset(w, req, strings.TrimPrefix(p, "/assets/"))
 }
 func (r *Relay) unlock(w http.ResponseWriter, req *http.Request, session string) {
 	if r.limited("unlock", 5, 300) {
