@@ -1757,11 +1757,12 @@ function App() {
                             requestId: id,
                             result,
                           });
-                          setPending((old) =>
-                            old.filter((request) => request.id !== id),
-                          );
+                          if (selected.current === device)
+                            setPending((old) =>
+                              old.filter((request) => request.id !== id),
+                            );
                         } catch (e: any) {
-                          setError(e.message);
+                          if (selected.current === device) setError(e.message);
                           throw e;
                         }
                       }}
