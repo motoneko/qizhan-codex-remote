@@ -234,7 +234,7 @@ function App() {
     [newChat, setNewChat] = useState(false),
     [search, setSearch] = useState(""),
     [archived, setArchived] = useState(false),
-    [showLoaded, setShowLoaded] = useState(false),
+    [showLoaded, setShowLoaded] = useState(true),
     [directory, setDirectory] = useState(""),
     [loadingThreads, setLoadingThreads] = useState(false),
     [project, setProject] = useState(""),
@@ -319,10 +319,6 @@ function App() {
       return rank(b) - rank(a) || a.device.name.localeCompare(b.device.name);
     });
     setDevices(ds);
-    dsReady.current = !!ds.find(
-      (x: Obj) =>
-        x.device.id === selected.current && x.online && x.device.info.ready,
-    );
     const current = ds.find((x: Obj) => x.device.id === selected.current);
     const rank = (x: Obj | undefined) =>
       x?.online ? (x.device.info.ready ? 2 : 1) : 0;
@@ -334,6 +330,10 @@ function App() {
       selected.current = next;
       setDevice(next);
     }
+    dsReady.current = !!ds.find(
+      (x: Obj) =>
+        x.device.id === selected.current && x.online && x.device.info.ready,
+    );
   }
   function clearCatalog() {
     setDirectories([]);

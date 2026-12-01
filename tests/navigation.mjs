@@ -154,6 +154,27 @@ try {
     await r.fulfill({ json: { result } });
   });
   await p.goto(base + "/codex/");
+  await p.locator(".thread-group").first().waitFor();
+  assert.match(
+    await p.getByRole("combobox", { name: "会话范围" }).textContent(),
+    /当前已打开/,
+  );
+  assert.ok(
+    listCalls.length > 0 && listCalls.every((call) => call.mode === "loaded"),
+  );
+  assert.equal(
+    pageCalls.length,
+    0,
+    "initial opened-session directories remain lazy",
+  );
+  assert.match(
+    await p.getByRole("combobox", { name: "设备", exact: true }).textContent(),
+    /在线 WSL/,
+  );
+  await p.getByRole("combobox", { name: "会话范围" }).click();
+  await p
+    .getByRole("option", { name: "全部未归档 · 最近更新", exact: true })
+    .click();
   await p.locator(".thread-group").nth(1).waitFor();
   await p
     .getByRole("navigation", { name: "全站导航" })
@@ -258,6 +279,23 @@ try {
     fullPage: true,
     animations: "disabled",
   });
+  await p.getByRole("combobox", { name: "设备", exact: true }).click();
+  await p.getByRole("option").filter({ hasText: "旧离线电脑" }).click();
+  listCalls = [];
+  await p.reload();
+  await p.getByRole("button", { name: "设备与会话", exact: true }).click();
+  await p.locator(".thread-group").first().waitFor();
+  assert.match(
+    await p.getByRole("combobox", { name: "设备", exact: true }).textContent(),
+    /在线 WSL/,
+  );
+  assert.match(
+    await p.getByRole("combobox", { name: "会话范围" }).textContent(),
+    /当前已打开/,
+  );
+  assert.ok(
+    listCalls.length > 0 && listCalls.every((call) => call.mode === "loaded"),
+  );
   assert.deepEqual(errors, []);
   console.log(
     "PASS device online preference/manual selection, collapsed lazy directories, five-row pagination, navigation, project groups/filter, loaded terminal history, archived query, mobile",
