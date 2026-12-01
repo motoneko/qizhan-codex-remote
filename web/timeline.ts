@@ -24,7 +24,20 @@ export function mergeHistory(
       items:
         previous?.itemsLoaded && turn.itemsView !== "full"
           ? mergeItems(previous.items, turn.items)
-          : turn.items || [],
+          : mergeItems(
+              (previous?.items || []).filter(
+                (item: Obj) =>
+                  item.questions?.length ||
+                  (item.type === "userMessage" &&
+                    item.content?.some((c: Obj) =>
+                      c.text
+                        ?.trim()
+                        .startsWith("<send_user_message_question_reply>"),
+                    )) ||
+                  turn.items?.some((next: Obj) => next.id === item.id),
+              ),
+              turn.items || [],
+            ),
       itemsLoaded: previous?.itemsLoaded || turn.itemsView === "full",
     });
   }
@@ -177,6 +190,12 @@ export function turnMessages(turn: Obj) {
       .find((item) => item.type === "agentMessage");
     if (last && !last.phase) answers = [last];
   }
+  const visibleIDs = new Set(answers.map((item) => item.id));
+  answers = items.filter(
+    (item) =>
+      visibleIDs.has(item.id) ||
+      (item.type === "agentMessage" && item.questions?.length),
+  );
   const answerIDs = new Set(answers.map((item) => item.id));
   const process = items.filter(
     (item) => item.type !== "userMessage" && !answerIDs.has(item.id),

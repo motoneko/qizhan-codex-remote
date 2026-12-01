@@ -35,12 +35,13 @@ type Envelope struct {
 	Error string `json:"error,omitempty"`
 }
 type Info struct {
-	Name       string   `json:"name"`
-	Platform   string   `json:"platform"`
-	Version    string   `json:"version"`
-	Projects   []string `json:"projects"`
-	Ready      bool     `json:"ready"`
-	Diagnostic string   `json:"diagnostic,omitempty"`
+	Name         string   `json:"name"`
+	Platform     string   `json:"platform"`
+	Version      string   `json:"version"`
+	Projects     []string `json:"projects"`
+	Ready        bool     `json:"ready"`
+	Diagnostic   string   `json:"diagnostic,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 type Socket struct {
 	C  *websocket.Conn
@@ -89,8 +90,8 @@ func Fail(w http.ResponseWriter, status int, msg string) {
 }
 func Err(msg string) *RPC { return &RPC{Error: &RPCError{-32000, msg}} }
 
-var ReadMethods = map[string]bool{"bridge/state": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
-var WriteMethods = map[string]bool{"bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true}
+var ReadMethods = map[string]bool{"bridge/state": true, "bridge/questions": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
+var WriteMethods = map[string]bool{"bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
 
 func Allowed(method string) bool { return ReadMethods[method] || WriteMethods[method] }
 func ValidateRPC(r RPC) error {
@@ -100,6 +101,28 @@ func ValidateRPC(r RPC) error {
 	var p map[string]json.RawMessage
 	if json.Unmarshal(r.Params, &p) != nil || p == nil {
 		return errors.New("invalid parameters")
+	}
+	if r.Method == "thread/settings/update" || r.Method == "turn/settings/update" || r.Method == "thread/compact/start" {
+		if err := validateInteractiveParams(r.Method, p); err != nil {
+			return err
+		}
+	}
+	if r.Method == "bridge/questions" {
+		for key, raw := range p {
+			if key != "threadId" && key != "turnId" && key != "cursor" {
+				return errors.New("unsupported question history field")
+			}
+			if key == "cursor" && string(raw) == "null" {
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) != nil || value == "" || len(value) > 16000 {
+				return errors.New("invalid question history parameters")
+			}
+		}
+		if len(p["threadId"]) == 0 || len(p["turnId"]) == 0 {
+			return errors.New("thread and turn required")
+		}
 	}
 	// Never accept browser-controlled configuration or permission overrides.
 	for _, k := range []string{"config", "baseInstructions", "developerInstructions", "approvalPolicy", "approvalsReviewer", "sandbox", "sandboxPolicy", "permissions", "dynamicTools", "path", "toolOutput"} {

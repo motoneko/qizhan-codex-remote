@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { CopyButton } from "./copy-button";
 import type { Obj } from "./api";
 import { Markdown } from "./markdown";
+import { AsyncQuestions } from "./questions";
+import { parseReplies } from "./interactions";
 import { status, duration } from "./timeline";
 export function Diff({ text }: { text: string }) {
   return (
@@ -37,7 +39,19 @@ function Content({ rows }: { rows: Obj[] }) {
     <>
       {rows.map((c, i) =>
         c.text ? (
-          <Markdown key={i} text={c.text} />
+          <Markdown
+            key={i}
+            text={
+              parseReplies(c.text).length
+                ? parseReplies(c.text)
+                    .map(
+                      (r) =>
+                        `> ${r.question.replace(/\n/g, "\n> ")}\n\n${r.answer}`,
+                    )
+                    .join("\n\n")
+                : c.text
+            }
+          />
         ) : safeImage(
             c.url ||
               c.imageUrl ||
@@ -180,6 +194,7 @@ export function Item({
           <CopyButton text={item.text || ""} label="复制回复" />
         </div>
         <Markdown text={item.text || ""} />
+        <AsyncQuestions item={item} />
         {item.delivery?.status === "blocked" && (
           <p className="error">这条回复未能交付。</p>
         )}
@@ -210,6 +225,7 @@ export function Item({
       <section className="plan">
         <strong>任务计划</strong>
         <Markdown text={item.text || ""} />
+        <AsyncQuestions item={item} />
       </section>
     );
   if (item.type === "contextCompaction")

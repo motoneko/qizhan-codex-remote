@@ -30,6 +30,21 @@ import { DeviceSetup } from "./device-setup";
 import { AuthenticatorHelp } from "./authenticator-help";
 import { PortalNavigation } from "./portal-navigation";
 import { TurnCard } from "./turn-card";
+import { QuestionForm, QuestionActions } from "./questions";
+import {
+  commandHelp,
+  parseCommand,
+  modelCommand,
+  modelName,
+  findModel,
+  speedTiers,
+  fastTier,
+  validateSettings,
+  answeredQuestions,
+  questionReply,
+  questionId,
+} from "./interactions";
+
 import {
   applyTimelineEvent,
   mergeHistory,
@@ -41,15 +56,28 @@ import { useWorkspaceView } from "./workspace-view";
 const short = (s: string) => s?.split(/[\\/]/).filter(Boolean).pop() || s;
 function Approval({
   request,
-  disabled,
+  disabled: controlDisabled,
   onRespond,
 }: {
   request: Obj;
   disabled: boolean;
-  onRespond: (id: any, result: Obj) => void;
+  onRespond: (id: any, result: Obj) => Promise<void>;
 }) {
   const p = request.params || {};
-  const [answers, setAnswers] = useState<Obj>({});
+  const [responding, setResponding] = useState(false);
+  const disabled = controlDisabled || responding;
+  async function submit(result: Obj) {
+    if (disabled) return;
+    setResponding(true);
+    try {
+      await onRespond(request.id, result);
+    } finally {
+      setResponding(false);
+    }
+  }
+  const respond = (result: Obj) => {
+    void submit(result).catch(() => {});
+  };
   const [content, setContent] = useState("{}");
   return (
     <Card>
@@ -59,58 +87,32 @@ function Approval({
         {p.command && <pre>{p.command}</pre>}
         {p.cwd && <p className="path">工作目录：{p.cwd}</p>}
         {request.method === "item/tool/requestUserInput" ? (
-          <>
-            {(p.questions || []).map((q: Obj) => (
-              <section key={q.id}>
-                <p>{q.question}</p>
-                {q.options?.map((o: Obj) => (
-                  <Button
-                    key={o.label}
-                    size="small"
-                    onClick={() => setAnswers({ ...answers, [q.id]: o.label })}
-                  >
-                    {o.label}
-                  </Button>
-                ))}
-                <Input
-                  aria-label={q.question}
-                  value={answers[q.id] || ""}
-                  onChange={(e) =>
-                    setAnswers({ ...answers, [q.id]: e.target.value })
-                  }
-                />
-              </section>
-            ))}
-            <Button
-              disabled={
-                disabled || p.questions.some((q: Obj) => !answers[q.id]?.trim())
-              }
-              onClick={() =>
-                onRespond(request.id, {
-                  answers: Object.fromEntries(
-                    p.questions.map((q: Obj) => [
-                      q.id,
-                      { answers: [answers[q.id]] },
-                    ]),
-                  ),
-                })
-              }
-            >
-              提交回答
-            </Button>
-          </>
+          <QuestionForm
+            questions={p.questions || []}
+            disabled={disabled}
+            onSubmit={async (answers) =>
+              submit({
+                answers: Object.fromEntries(
+                  (p.questions || []).map((q: Obj) => [
+                    q.id,
+                    { answers: [answers[q.id]] },
+                  ]),
+                ),
+              })
+            }
+          />
         ) : request.method === "item/permissions/requestApproval" ? (
           <>
             <pre>{JSON.stringify(p.permissions, null, 2)}</pre>
             <Button
               disabled={disabled}
-              onClick={() => onRespond(request.id, { allow: true })}
+              onClick={() => respond({ allow: true })}
             >
               本次允许
             </Button>
             <Button
               disabled={disabled}
-              onClick={() => onRespond(request.id, { allow: false })}
+              onClick={() => respond({ allow: false })}
             >
               拒绝
             </Button>
@@ -129,7 +131,7 @@ function Approval({
               disabled={disabled}
               onClick={() => {
                 try {
-                  onRespond(request.id, {
+                  respond({
                     action: "accept",
                     content: JSON.parse(content),
                   });
@@ -142,7 +144,7 @@ function Approval({
             </Button>
             <Button
               disabled={disabled}
-              onClick={() => onRespond(request.id, { action: "decline" })}
+              onClick={() => respond({ action: "decline" })}
             >
               拒绝
             </Button>
@@ -152,13 +154,13 @@ function Approval({
             <Button
               type="primary"
               disabled={disabled}
-              onClick={() => onRespond(request.id, { decision: "accept" })}
+              onClick={() => respond({ decision: "accept" })}
             >
               仅批准本次
             </Button>
             <Button
               disabled={disabled}
-              onClick={() => onRespond(request.id, { decision: "decline" })}
+              onClick={() => respond({ decision: "decline" })}
             >
               拒绝
             </Button>
@@ -170,6 +172,18 @@ function Approval({
 }
 function App() {
   const view = useWorkspaceView();
+  const [questionPages, setQuestionPages] = useState<Record<string, Obj>>({});
+  const questionInFlight = useRef(new Set<string>());
+  const [modelDialog, setModelDialog] = useState(false);
+  const [showCommands, setShowCommands] = useState(false);
+  const [answeredLocally, setAnsweredLocally] = useState<
+    Record<string, string[]>
+  >({});
+  const questionAttempts = useRef(
+    new Map<string, { key: string; command: string }>(),
+  );
+  const settingsControl = useRef<HTMLSelectElement>(null);
+
   const [historyLoading, setHistoryLoading] = useState(false),
     [historyError, setHistoryError] = useState("");
   const [itemPages, setItemPages] = useState<Record<string, Obj>>({}),
@@ -250,6 +264,24 @@ function App() {
     online = !!d?.online && !!d?.device.info.ready,
     active = turns.find((t) => t.status === "inProgress"),
     canWrite = online && control && !busy;
+  const interactiveSettings = !!d?.device.info.capabilities?.includes(
+    "interactive-settings",
+  );
+  const currentModel = findModel(models, thread?.model);
+  const tiers = speedTiers(currentModel);
+  const fast = fastTier(currentModel);
+  const fastOn =
+    !!fast && [fast.id, "fast", "priority"].includes(thread?.serviceTier);
+  const displayedSpeed =
+    thread?.serviceTier === undefined
+      ? "unknown"
+      : fastOn
+        ? fast!.id
+        : thread.serviceTier || "";
+  const answered = answeredQuestions(turns);
+  for (const id of answeredLocally[device + ":" + thread?.id] || [])
+    answered.add(id);
+
   useEffect(() => {
     threadRef.current = thread;
   }, [thread]);
@@ -480,6 +512,63 @@ function App() {
     )
       void loadItems(thread.id, turnId);
   }
+  async function loadQuestions(
+    tid: string,
+    turnId: string,
+    cursor: string | null = null,
+  ) {
+    if (!interactiveSettings) return;
+    const scope = device + ":" + tid + ":" + turnId,
+      epoch = selectionEpoch.current;
+    if (questionInFlight.current.has(scope)) return;
+    questionInFlight.current.add(scope);
+    const current = () =>
+      selected.current === device &&
+      threadRef.current?.id === tid &&
+      selectionEpoch.current === epoch;
+    setQuestionPages((old) => ({
+      ...old,
+      [turnId]: { ...old[turnId], loading: true, error: "" },
+    }));
+    try {
+      const result = await rpc(device, "bridge/questions", {
+        threadId: tid,
+        turnId,
+        cursor,
+      });
+      if (!current()) return;
+      setTurns((old) =>
+        old.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                items: mergeItems(
+                  t.items,
+                  (result.items || []).reverse(),
+                  !!cursor,
+                ),
+              }
+            : t,
+        ),
+      );
+      setQuestionPages((old) => ({
+        ...old,
+        [turnId]: {
+          loaded: true,
+          loading: false,
+          cursor: result.nextCursor || null,
+        },
+      }));
+    } catch (e: any) {
+      if (current())
+        setQuestionPages((old) => ({
+          ...old,
+          [turnId]: { ...old[turnId], loading: false, error: e.message },
+        }));
+    } finally {
+      questionInFlight.current.delete(scope);
+    }
+  }
   async function history(tid: string, more = false, live = false) {
     if (threadRef.current?.id === tid && threadRef.current.ephemeral) return;
     lastHistorySync.current = Date.now();
@@ -510,6 +599,9 @@ function App() {
           : mergeHistory(loaded, old),
       );
       setCursor(res.nextCursor || null);
+      const latestTurn = loaded.at(-1);
+      if (latestTurn && (!live || latestTurn.status === "inProgress"))
+        await loadQuestions(tid, latestTurn.id);
       if (!more) {
         // A sync never opens or fetches a collapsed turn. Invalidate its cache
         // so reopening can recover any events missed while offline.
@@ -567,6 +659,7 @@ function App() {
     openTurnsRef.current = {};
     setOpenTurns({});
     setItemPages({});
+    setQuestionPages({});
     setUsage(null);
     setHistoryError("");
     setSendNotice("");
@@ -637,6 +730,7 @@ function App() {
       openTurnsRef.current = {};
       setOpenTurns({});
       setItemPages({});
+      setQuestionPages({});
       setUsage(null);
       setHistoryError("");
       setHistoryLoading(false);
@@ -726,16 +820,16 @@ function App() {
               setThread((old) =>
                 old ? { ...old, name: p.threadName ?? p.name } : old,
               );
-            if (m.method === "thread/settings/updated")
-              setThread((old) =>
-                old
-                  ? {
-                      ...old,
-                      ...p.threadSettings,
-                      reasoningEffort: p.threadSettings?.effort,
-                    }
-                  : old,
-              );
+            if (m.method === "thread/settings/updated") {
+              const updated = {
+                ...threadRef.current,
+                model: p.threadSettings?.model,
+                reasoningEffort: p.threadSettings?.effort,
+                serviceTier: p.threadSettings?.serviceTier,
+              };
+              threadRef.current = updated;
+              setThread(updated);
+            }
             if (m.method === "thread/tokenUsage/updated")
               setUsage(p.tokenUsage);
             setTurns((old) => applyTimelineEvent(old, m.method, p));
@@ -777,6 +871,7 @@ function App() {
           openTurnsRef.current = {};
           setOpenTurns({});
           setItemPages({});
+          setQuestionPages({});
           setPending([]);
           setThread(null);
           threadRef.current = null;
@@ -818,9 +913,176 @@ function App() {
     }
     if (follow) el.scrollTop = el.scrollHeight;
   }, [turns, follow, itemPages, pending]);
+  function updateSelectedSettings(id: string, patch: Obj) {
+    if (selected.current !== device || threadRef.current?.id !== id) return;
+    const next = { ...threadRef.current, ...patch };
+    threadRef.current = next;
+    setThread(next);
+  }
+  async function connectThread(id: string) {
+    const result = await rpc(device, "thread/resume", { threadId: id });
+    const patch: Obj = { ...result.thread };
+    for (const key of ["model", "reasoningEffort", "serviceTier"])
+      if (Object.hasOwn(result, key)) patch[key] = result[key];
+    updateSelectedSettings(id, patch);
+    return { ...threadRef.current, ...patch };
+  }
+  async function changeSettings(patch: Obj) {
+    if (!thread || !canWrite) throw new Error("请先连接设备并解锁远程控制。");
+    if (!interactiveSettings)
+      throw new Error(
+        "此设备的连接程序需要更新：下载最新安装包，用包内 qizhan-agent 替换原程序，保留 agent.json，再运行连接程序；无需重新配对。",
+      );
+    const id = thread.id;
+    const clean = validateSettings(models, thread.model, patch);
+    if ((thread.status?.type || thread.status) === "notLoaded")
+      await connectThread(id);
+    await rpc(device, "thread/settings/update", { threadId: id, ...clean });
+    updateSelectedSettings(id, {
+      ...clean,
+      ...(clean.effort ? { reasoningEffort: clean.effort } : {}),
+    });
+    let message = "已保存本会话设置，后续轮次会沿用。";
+    if (active) {
+      try {
+        const result = await rpc(device, "turn/settings/update", {
+          threadId: id,
+          turnId: active.id,
+          ...clean,
+        });
+        message +=
+          result.status === "applied"
+            ? "当前轮次的后续步骤也已更新；已发出的请求保持原设置。"
+            : "当前执行已结束，设置将在下一轮使用。";
+      } catch (e: any) {
+        message += "当前轮次未更新：" + e.message;
+      }
+    }
+    if (selected.current === device && threadRef.current?.id === id)
+      setSendNotice(message);
+  }
+  async function toggleFast(mode?: string) {
+    if (mode && mode !== "on" && mode !== "off")
+      throw new Error("用法：/fast、/fast on 或 /fast off");
+    if (!fast) throw new Error("当前模型未提供 Fast 档位。");
+    let current = thread;
+    if (!mode && thread?.serviceTier === undefined)
+      current = await connectThread(thread!.id);
+    const enabled =
+      current?.serviceTier === fast.id ||
+      ["fast", "priority"].includes(current?.serviceTier);
+    await changeSettings({
+      serviceTier: mode === "off" || (!mode && enabled) ? null : fast.id,
+    });
+  }
+  async function runCommand(command: { name: string; args: string[] }) {
+    const { name, args } = command;
+    const noArgs = () => {
+      if (args.length) throw new Error(`/${name} 不接受额外参数。`);
+    };
+    if (name === "fast") {
+      if (args.length > 1) throw new Error("用法：/fast [on|off]");
+      await toggleFast(args[0]);
+    } else if (name === "model" || name === "reasoning") {
+      if (!args.length) {
+        if (innerWidth <= 850) setModelDialog(true);
+        else settingsControl.current?.focus();
+        setSendNotice("请在输入框上方选择模型、推理强度和速度。");
+      } else if (name === "model") await changeSettings(modelCommand(args));
+      else {
+        if (args.length !== 1) throw new Error("用法：/reasoning high");
+        await changeSettings({ effort: args[0] });
+      }
+    } else if (name === "help") {
+      noArgs();
+      setShowCommands(true);
+    } else if (name === "status") {
+      noArgs();
+      setSendNotice(
+        `模型：${thread?.model || "未上报"} · 推理：${thread?.reasoningEffort || "未上报"} · 速度：${thread?.serviceTier === undefined ? "未同步（点击连接此会话）" : thread.serviceTier || "标准"}`,
+      );
+    } else if (name === "new") {
+      noArgs();
+      setProject(thread?.cwd || "");
+      setNewChat(true);
+    } else if (name === "rename") {
+      setNewName(args.join(" ") || thread?.name || "");
+      setOperation("rename");
+    } else if (name === "fork") {
+      noArgs();
+      if (active) throw new Error("请等待当前任务结束后再分叉。");
+      const result = await rpc(device, "thread/fork", { threadId: thread!.id });
+      await loadThreads();
+      await selectThread(result.thread);
+    } else if (name === "compact") {
+      noArgs();
+      if (active) throw new Error("请等待当前任务结束后再压缩上下文。");
+      if (!interactiveSettings) throw new Error("请先更新此设备的连接程序。");
+      if ((thread?.status?.type || thread?.status) === "notLoaded")
+        await connectThread(thread!.id);
+      await rpc(device, "thread/compact/start", { threadId: thread!.id });
+      setSendNotice("已请求压缩上下文，可在执行记录中查看进度。");
+    }
+  }
+  async function answerQuestion(item: Obj, answers: Record<string, string>) {
+    if (!thread || !canWrite || sending.current)
+      throw new Error("请先解锁控制，或等待当前操作完成。");
+    const id = thread.id,
+      scope = device + ":" + id;
+    const text = questionReply(item, answers);
+    const method = active ? "turn/steer" : "turn/start";
+    const params = {
+      threadId: id,
+      input: [{ type: "text", text }],
+      ...(active ? { expectedTurnId: active.id } : {}),
+    };
+    const key = JSON.stringify({ device, method, params });
+    let attempt = questionAttempts.current.get(scope + item.id);
+    if (attempt?.key !== key) {
+      attempt = { key, command: crypto.randomUUID() };
+      questionAttempts.current.set(scope + item.id, attempt);
+    }
+    sending.current = true;
+    try {
+      if ((thread.status?.type || thread.status) === "notLoaded")
+        await connectThread(id);
+      await rpc(device, method, params, attempt!.command);
+      setAnsweredLocally((old) => ({
+        ...old,
+        [scope]: [
+          ...(old[scope] || []),
+          ...item.questions.map((_: Obj, i: number) => questionId(item.id, i)),
+        ],
+      }));
+      if (selected.current === device && threadRef.current?.id === id) {
+        setSendNotice(
+          active ? "回答已补充给当前任务。" : "回答已发送，Codex 将继续处理。",
+        );
+        await history(id);
+      }
+    } finally {
+      sending.current = false;
+    }
+  }
   async function send() {
     if (!thread || !canWrite || sending.current || (!draft.trim() && !image))
       return;
+    const command = parseCommand(draft);
+    if (command) {
+      if (image) throw new Error("交互命令不能附带图片，请先移除图片。");
+      sending.current = true;
+      try {
+        await runCommand(command);
+        if (selected.current === device && draftRef.current === draft) {
+          draftRef.current = "";
+          setDraft("");
+          drafts.current[device + thread.id] = "";
+        }
+      } finally {
+        sending.current = false;
+      }
+      return;
+    }
     sending.current = true;
     setSendNotice("");
     const input: Obj[] = [];
@@ -842,16 +1104,14 @@ function App() {
         ? { waitForTurn: active.id }
         : active
           ? { expectedTurnId: active.id }
-          : model
-            ? { model }
-            : {}),
+          : {}),
     };
     const key = JSON.stringify({ device, method, params });
     if (sendAttempt.current?.key !== key)
       sendAttempt.current = { key, command: crypto.randomUUID() };
     try {
       if ((thread.status?.type || thread.status) === "notLoaded")
-        await rpc(device, "thread/resume", { threadId: id });
+        await connectThread(id);
       await rpc(device, method, params, sendAttempt.current.command);
       sendAttempt.current = null;
       drafts.current[device + id] = "";
@@ -880,6 +1140,144 @@ function App() {
     setNewChat(false);
     await loadThreads();
     await selectThread(r.thread, false);
+  }
+  function renderModelControls() {
+    if (!thread) return null;
+    return (
+      <>
+        <div className="model-controls" aria-label="会话模型设置">
+          <label>
+            模型
+            <select
+              ref={settingsControl}
+              aria-label="会话模型"
+              value={thread.model || ""}
+              disabled={!canWrite || !interactiveSettings || !models.length}
+              onChange={(e) => {
+                const next = findModel(models, e.target.value)!;
+                action(() =>
+                  changeSettings({
+                    model: modelName(next),
+                    effort: next.defaultReasoningEffort,
+                    serviceTier: next.defaultServiceTier || null,
+                  }),
+                );
+              }}
+            >
+              {!currentModel && (
+                <option value={thread.model || ""}>
+                  {thread.model || "未上报"}
+                </option>
+              )}
+              {models.map((m) => (
+                <option key={m.id} value={modelName(m)}>
+                  {m.displayName || modelName(m)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            推理强度
+            <select
+              aria-label="推理强度"
+              value={thread.reasoningEffort || ""}
+              disabled={
+                !canWrite ||
+                !interactiveSettings ||
+                !currentModel?.supportedReasoningEfforts?.length
+              }
+              onChange={(e) =>
+                action(() => changeSettings({ effort: e.target.value }))
+              }
+            >
+              {!currentModel?.supportedReasoningEfforts?.some(
+                (e: Obj) => e.reasoningEffort === thread.reasoningEffort,
+              ) && (
+                <option value={thread.reasoningEffort || ""}>
+                  {thread.reasoningEffort || "未上报"}
+                </option>
+              )}
+              {currentModel?.supportedReasoningEfforts?.map((e: Obj) => (
+                <option
+                  key={e.reasoningEffort}
+                  value={e.reasoningEffort}
+                  title={e.description}
+                >
+                  {e.reasoningEffort}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            速度
+            <select
+              aria-label="速度档位"
+              value={displayedSpeed}
+              disabled={!canWrite || !interactiveSettings || !currentModel}
+              onChange={(e) =>
+                action(() =>
+                  changeSettings({
+                    serviceTier: e.target.value || null,
+                  }),
+                )
+              }
+            >
+              {thread.serviceTier === undefined && (
+                <option value="unknown" disabled>
+                  未同步
+                </option>
+              )}
+              <option value="">标准</option>
+              {displayedSpeed !== "unknown" &&
+                displayedSpeed &&
+                !tiers.some((t) => t.id === displayedSpeed) && (
+                  <option value={displayedSpeed}>
+                    {displayedSpeed}（当前）
+                  </option>
+                )}
+              {tiers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name || t.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          {fast && (
+            <Button
+              size="small"
+              aria-pressed={fastOn}
+              disabled={!canWrite || !interactiveSettings}
+              title={fast.description}
+              onClick={() => action(() => toggleFast())}
+            >
+              {thread.serviceTier === undefined
+                ? "切换 Fast（未同步）"
+                : fastOn
+                  ? "Fast 已开启"
+                  : "开启 Fast"}
+            </Button>
+          )}
+          <Button
+            size="small"
+            aria-expanded={showCommands}
+            onClick={() => {
+              setShowCommands(!showCommands);
+              setModelDialog(false);
+            }}
+          >
+            命令
+          </Button>
+        </div>
+        {!interactiveSettings && (
+          <p className="muted">
+            此设备需更新连接程序才能切换模型设置。
+            <button className="inline-link" onClick={() => setSetup(true)}>
+              下载最新安装包
+            </button>
+          </p>
+        )}
+      </>
+    );
   }
   return (
     <main className={"island-shell" + (view.focus ? " workspace-focused" : "")}>
@@ -1218,9 +1616,7 @@ function App() {
                     disabled={!canWrite}
                     onClick={() =>
                       action(async () => {
-                        await rpc(device, "thread/resume", {
-                          threadId: thread.id,
-                        });
+                        await connectThread(thread.id);
                         await history(thread.id);
                         await syncPending();
                       })
@@ -1243,18 +1639,6 @@ function App() {
                   {thread.model || "沿用本机配置"} · 分支：
                   {thread.gitInfo?.branch || "无"}
                 </p>
-                <Select
-                  aria-label="下一轮模型"
-                  options={[
-                    { key: "", label: "沿用本机模型" },
-                    ...models.map((m) => ({
-                      key: m.id,
-                      label: m.displayName || m.id,
-                    })),
-                  ]}
-                  value={model}
-                  onChange={setModel}
-                />
                 <div className="row">
                   <Button
                     disabled={!canWrite}
@@ -1327,23 +1711,39 @@ function App() {
                     加载更早的消息
                   </Button>
                 )}
-                {turns.map((t) => (
-                  <TurnCard
-                    key={t.id}
-                    turn={t}
-                    page={itemPages[t.id]}
-                    open={!!openTurns[t.id]}
-                    online={online}
-                    onToggle={() => toggleTurn(t.id)}
-                    onLoad={() =>
-                      void loadItems(
-                        thread.id,
-                        t.id,
-                        itemPages[t.id]?.cursor || null,
-                      )
-                    }
-                  />
-                ))}
+                <QuestionActions.Provider
+                  value={{
+                    disabled: !canWrite,
+                    answered,
+                    respond: answerQuestion,
+                  }}
+                >
+                  {turns.map((t) => (
+                    <TurnCard
+                      key={t.id}
+                      turn={t}
+                      page={itemPages[t.id]}
+                      questions={questionPages[t.id]}
+                      onQuestions={() =>
+                        void loadQuestions(
+                          thread.id,
+                          t.id,
+                          questionPages[t.id]?.cursor || null,
+                        )
+                      }
+                      open={!!openTurns[t.id]}
+                      online={online}
+                      onToggle={() => toggleTurn(t.id)}
+                      onLoad={() =>
+                        void loadItems(
+                          thread.id,
+                          t.id,
+                          itemPages[t.id]?.cursor || null,
+                        )
+                      }
+                    />
+                  ))}
+                </QuestionActions.Provider>
                 {pending
                   .filter((p) => p.params?.threadId === thread.id)
                   .map((p) => (
@@ -1351,15 +1751,20 @@ function App() {
                       key={p.id}
                       request={p}
                       disabled={!canWrite}
-                      onRespond={(id, result) =>
-                        action(async () => {
+                      onRespond={async (id, result) => {
+                        try {
                           await rpc(device, "bridge/respond", {
                             requestId: id,
                             result,
                           });
-                          await syncPending();
-                        })
-                      }
+                          setPending((old) =>
+                            old.filter((request) => request.id !== id),
+                          );
+                        } catch (e: any) {
+                          setError(e.message);
+                          throw e;
+                        }
+                      }}
                     />
                   ))}
                 <div className="timeline-end" />
@@ -1439,13 +1844,53 @@ function App() {
                     </Button>
                   )}
                 </div>
+                <div className="model-controls-desktop">
+                  {renderModelControls()}
+                </div>
+                <Button
+                  size="small"
+                  className="model-controls-mobile"
+                  onClick={() => setModelDialog(true)}
+                >
+                  模型与推理 · {thread.reasoningEffort || "设置"}
+                  {fastOn ? " · Fast" : ""}
+                </Button>
+                {(showCommands ||
+                  (draft.startsWith("/") && !/\s/.test(draft))) && (
+                  <div className="command-menu" aria-label="交互命令">
+                    {commandHelp
+                      .filter(
+                        ([name]) =>
+                          showCommands || name.startsWith(draft.toLowerCase()),
+                      )
+                      .map(([name, description]) => (
+                        <Button
+                          key={name}
+                          type="text"
+                          size="small"
+                          onClick={() => {
+                            const text = name + " ";
+                            draftRef.current = text;
+                            setDraft(text);
+                            setShowCommands(false);
+                            document.getElementById("message")?.focus();
+                          }}
+                        >
+                          <code>{name}</code>
+                          <span>{description}</span>
+                        </Button>
+                      ))}
+                  </div>
+                )}
                 <label className="sr-only" htmlFor="message">
                   给 Codex 的指令
                 </label>
                 <textarea
                   id="message"
                   placeholder={
-                    control ? "输入任务或补充要求…" : "解锁远程控制后发送指令"
+                    control
+                      ? "输入任务、补充要求，或 / 查看命令…"
+                      : "解锁远程控制后发送指令"
                   }
                   value={draft}
                   onChange={(e) => {
@@ -1834,6 +2279,15 @@ function App() {
             创建会话
           </Button>
         </div>
+      </Modal>
+      <Modal
+        typewriter={false}
+        open={modelDialog}
+        title="模型、推理与速度"
+        onClose={() => setModelDialog(false)}
+        footer={<Button onClick={() => setModelDialog(false)}>完成</Button>}
+      >
+        {renderModelControls()}
       </Modal>
     </main>
   );

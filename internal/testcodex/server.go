@@ -18,13 +18,16 @@ type Server struct {
 	turns   []map[string]any
 	Calls   map[string]int
 	next    int
+	model   string
+	effort  string
+	tier    any
 }
 
 func New(root string) *Server {
-	return &Server{Root: root, clients: map[*bridge.Socket]bool{}, Calls: map[string]int{}, turns: []map[string]any{{"id": "turn-history", "status": "completed", "items": []any{map[string]any{"id": "history", "type": "agentMessage", "text": "## 本机测试会话\n\n张量 $X \\in \\mathbb{R}^{L \\times d}$。\n\n```python\nprint('hello')\n```\n\n<script>window.xss=true</script>"}}}}}
+	return &Server{model: "fixture-model", effort: "low", Root: root, clients: map[*bridge.Socket]bool{}, Calls: map[string]int{}, turns: []map[string]any{{"id": "turn-history", "status": "completed", "items": []any{map[string]any{"id": "history", "type": "agentMessage", "text": "## 本机测试会话\n\n张量 $X \\in \\mathbb{R}^{L \\times d}$。\n\n```python\nprint('hello')\n```\n\n<script>window.xss=true</script>"}}}}}
 }
 func (s *Server) thread() map[string]any {
-	return map[string]any{"updatedAt": time.Now().Unix(), "id": "fixture-thread", "name": "协议集成测试", "cwd": s.Root, "status": map[string]string{"type": "idle"}, "modelProvider": "fixture", "model": "fixture-model", "gitInfo": map[string]string{"branch": "test"}}
+	return map[string]any{"updatedAt": time.Now().Unix(), "id": "fixture-thread", "name": "协议集成测试", "cwd": s.Root, "status": map[string]string{"type": "idle"}, "modelProvider": "fixture", "model": s.model, "reasoningEffort": s.effort, "gitInfo": map[string]string{"branch": "test"}}
 }
 func (s *Server) Broadcast(r bridge.RPC) {
 	s.mu.Lock()
@@ -59,7 +62,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		if r.Method == "" {
-			s.complete()
+			s.complete(r.ID)
 			continue
 		}
 		var p map[string]any
@@ -77,10 +80,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			result = map[string]any{"data": []string{"fixture-thread"}}
 		case "thread/read", "thread/resume", "thread/start", "thread/fork":
 			result = map[string]any{"thread": s.thread()}
+			if r.Method != "thread/read" {
+				result = map[string]any{"thread": s.thread(), "model": s.model, "reasoningEffort": s.effort, "serviceTier": s.tier}
+			}
 		case "thread/turns/list":
 			ts := []map[string]any{}
 			for i := len(s.turns) - 1; i >= 0; i-- {
-				ts = append(ts, s.turns[i])
+				row := s.turns[i]
+				if p["itemsView"] == "summary" {
+					copy := map[string]any{}
+					for k, v := range row {
+						copy[k] = v
+					}
+					var first, last any
+					for _, raw := range row["items"].([]any) {
+						item := raw.(map[string]any)
+						if first == nil && item["type"] == "userMessage" {
+							first = raw
+						}
+						if item["type"] == "agentMessage" {
+							last = raw
+						}
+					}
+					items := []any{}
+					if first != nil {
+						items = append(items, first)
+					}
+					if last != nil {
+						items = append(items, last)
+					}
+					copy["items"], copy["itemsView"] = items, "summary"
+					row = copy
+				}
+				ts = append(ts, row)
 			}
 			result = map[string]any{"data": ts}
 		case "thread/items/list":
@@ -97,7 +129,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			result = map[string]any{"data": items}
 		case "model/list":
-			result = map[string]any{"data": []any{map[string]string{"id": "fixture-model", "displayName": "Fixture"}}}
+			result = map[string]any{"data": []any{
+				map[string]any{"id": "fixture-model", "model": "fixture-model", "displayName": "Fixture", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "low"}, map[string]string{"reasoningEffort": "high"}}, "serviceTiers": []any{map[string]string{"id": "priority", "name": "Fast"}, map[string]string{"id": "ultrafast", "name": "Ultrafast"}}},
+				map[string]any{"id": "standard-model", "model": "standard-model", "displayName": "Standard", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "low"}}, "serviceTiers": []any{}},
+			}}
+		case "thread/settings/update":
+			if v, ok := p["model"].(string); ok {
+				s.model = v
+			}
+			if v, ok := p["effort"].(string); ok {
+				s.effort = v
+			}
+			if v, ok := p["serviceTier"]; ok {
+				s.tier = v
+			}
+		case "turn/settings/update":
+			result = map[string]string{"status": "applied"}
 		case "turn/start":
 			s.next++
 			startedTurnID = fmt.Sprintf("turn-live-%d", s.next)
@@ -105,26 +152,62 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			s.turns = append(s.turns, turn)
 			result = map[string]any{"turn": turn}
 		case "turn/steer":
+			if len(s.turns) > 0 {
+				t := s.turns[len(s.turns)-1]
+				t["items"] = append(t["items"].([]any), map[string]any{"id": fmt.Sprintf("steer-%d", s.Calls[r.Method]), "type": "userMessage", "content": p["input"]})
+			}
 			result = map[string]string{"turnId": "turn-live"}
 		case "turn/interrupt":
 			if len(s.turns) > 0 {
 				s.turns[len(s.turns)-1]["status"] = "interrupted"
 			}
 		}
+		var settingsEvent bridge.RPC
+		if r.Method == "thread/settings/update" {
+			settingsEvent = bridge.RPC{Method: "thread/settings/updated", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "threadSettings": map[string]any{"model": s.model, "effort": s.effort, "serviceTier": s.tier}})}
+		}
 		b := bridge.Raw(result)
 		s.mu.Unlock()
 		socket.Write(bridge.RPC{ID: r.ID, Result: b})
+		if settingsEvent.Method != "" {
+			s.Broadcast(settingsEvent)
+		}
 		if r.Method == "turn/start" {
+			kind := ""
+			for _, in := range p["input"].([]any) {
+				if in.(map[string]any)["text"] == "fixture:question" {
+					kind = "question"
+				}
+				if in.(map[string]any)["text"] == "fixture:async" {
+					kind = "async"
+				}
+			}
 			go func() {
 				time.Sleep(100 * time.Millisecond)
 				s.Broadcast(bridge.RPC{Method: "turn/started", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": startedTurnID, "status": "inProgress"}})})
 				time.Sleep(100 * time.Millisecond)
+				if kind == "question" {
+					s.Broadcast(bridge.RPC{ID: bridge.Raw("question-fixture"), Method: "item/tool/requestUserInput", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turnId": startedTurnID, "itemId": "question-item", "isBlocking": true, "questions": []any{map[string]any{"id": "environment", "header": "环境", "question": "部署到哪里？", "options": []any{map[string]string{"label": "预览环境", "description": "先验证效果"}, map[string]string{"label": "生产环境", "description": "直接面向用户"}}}}})})
+					return
+				}
+				if kind == "async" {
+					item := map[string]any{"id": "async-question", "type": "agentMessage", "phase": "commentary", "text": "我会继续检查，同时需要你选择。", "questions": []any{map[string]any{"title": "你希望采用哪种配色？", "options": []string{"原来的配色", "新的配色"}}}}
+					s.mu.Lock()
+					for _, t := range s.turns {
+						if t["id"] == startedTurnID {
+							t["items"] = append(t["items"].([]any), item)
+						}
+					}
+					s.mu.Unlock()
+					s.Broadcast(bridge.RPC{Method: "item/completed", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turnId": startedTurnID, "item": item})})
+					return
+				}
 				s.Broadcast(bridge.RPC{ID: bridge.Raw("approval-fixture"), Method: "item/commandExecution/requestApproval", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turnId": startedTurnID, "itemId": "cmd-fixture", "command": "printf fixture-approved", "cwd": s.Root, "reason": "测试审批消息转发"})})
 			}()
 		}
 	}
 }
-func (s *Server) complete() {
+func (s *Server) complete(requestID json.RawMessage) {
 	s.mu.Lock()
 	if len(s.turns) == 0 {
 		s.mu.Unlock()
@@ -135,6 +218,6 @@ func (s *Server) complete() {
 	t["items"] = append(t["items"].([]any), map[string]any{"id": "agent-live", "type": "agentMessage", "text": "审批响应已收到，测试完成。"})
 	tid := t["id"].(string)
 	s.mu.Unlock()
-	s.Broadcast(bridge.RPC{Method: "serverRequest/resolved", Params: bridge.Raw(map[string]string{"threadId": "fixture-thread", "requestId": "approval-fixture"})})
+	s.Broadcast(bridge.RPC{Method: "serverRequest/resolved", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "requestId": requestID})})
 	s.Broadcast(bridge.RPC{Method: "turn/completed", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": tid, "status": "completed"}})})
 }
