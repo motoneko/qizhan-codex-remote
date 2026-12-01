@@ -11,6 +11,8 @@ export function TurnCard({
   online,
   onToggle,
   onLoad,
+  questions = {},
+  onQuestions,
 }: {
   turn: Obj;
   page?: Obj;
@@ -18,6 +20,8 @@ export function TurnCard({
   online: boolean;
   onToggle: () => void;
   onLoad: () => void;
+  questions?: Obj;
+  onQuestions?: () => void;
 }) {
   const id = useId();
   const { users, answers, process, latest } = turnMessages(turn);
@@ -142,6 +146,26 @@ export function TurnCard({
           <Item key={item.id} item={item} />
         ))}
       </div>
+      {(questions.cursor || questions.error) && (
+        <div className="question-history">
+          {questions.error && (
+            <p className="error" role="alert">
+              提问同步失败：{questions.error}
+            </p>
+          )}
+          <Button
+            size="small"
+            disabled={!online || questions.loading}
+            onClick={onQuestions}
+          >
+            {questions.loading
+              ? "正在检查提问…"
+              : questions.error
+                ? "重试同步提问"
+                : "检查本轮更早的提问"}
+          </Button>
+        </div>
+      )}
       {turn.error && (
         <p className="error" role="alert">
           {turn.error.message || JSON.stringify(turn.error)}

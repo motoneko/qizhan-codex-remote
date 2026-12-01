@@ -18,7 +18,7 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: npm ci && npm run build
-      - run: node --test tests/timeline.mjs tests/api.mjs
+      - run: node --test tests/timeline.mjs tests/api.mjs tests/interactions.mjs
       - run: go run ./cmd/package-clients --platforms windows-amd64,linux-amd64,darwin-arm64,darwin-amd64
       - run: npx playwright install --with-deps chromium
       - name: Browser integration through real relay and agent

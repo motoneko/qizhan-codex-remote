@@ -664,6 +664,22 @@ try {
         composerBounds.y + composerBounds.height,
     "mobile send action remains visible without scrolling the composer",
   );
+  await p.getByRole("button", { name: /模型与推理/ }).click();
+  const modelSheet = p.getByRole("dialog", { name: "模型、推理与速度" });
+  await modelSheet
+    .getByRole("combobox", { name: "推理强度", exact: true })
+    .waitFor();
+  assert.equal(
+    await modelSheet
+      .getByRole("combobox", { name: "推理强度", exact: true })
+      .isDisabled(),
+    true,
+  );
+  await p.screenshot({
+    path: "test-results/model-controls-mobile.png",
+    animations: "disabled",
+  });
+  await modelSheet.getByRole("button", { name: "完成", exact: true }).click();
   await p.screenshot({
     path: "test-results/workspace-mobile.png",
     animations: "disabled",

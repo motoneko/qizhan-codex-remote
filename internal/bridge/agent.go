@@ -28,22 +28,24 @@ type AgentConfig struct {
 	Journal        string   `json:"journal"`
 }
 type Agent struct {
-	cfg        AgentConfig
-	mu         sync.Mutex
-	client     *Client
-	relay      *Socket
-	pending    map[string]RPC
-	seen       map[string]string
-	cache      map[string]RPC
-	order      []string
-	cacheBytes int
-	ready      bool
-	diagnostic string
-	cmdMu      sync.Mutex
-	scope      map[string]scopeEntry
-	queue      []Queued
-	catalogs   map[string]*projectCatalog
-	events     chan RPC
+	cfg              AgentConfig
+	mu               sync.Mutex
+	client           *Client
+	relay            *Socket
+	pending          map[string]RPC
+	speeds           map[string]json.RawMessage
+	answeredRequests map[string]bool
+	seen             map[string]string
+	cache            map[string]RPC
+	order            []string
+	cacheBytes       int
+	ready            bool
+	diagnostic       string
+	cmdMu            sync.Mutex
+	scope            map[string]scopeEntry
+	queue            []Queued
+	catalogs         map[string]*projectCatalog
+	events           chan RPC
 }
 
 func NewAgent(cfg AgentConfig) (*Agent, error) {
@@ -88,7 +90,7 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return Info{a.cfg.Name, runtime.GOOS, "0.3.0", a.cfg.Projects, a.ready, a.diagnostic}
+	return Info{Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: []string{"interactive-settings"}}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -171,6 +173,8 @@ func (a *Agent) codexLoop(ctx context.Context) {
 			a.ready = true
 			a.diagnostic = ""
 			a.pending = map[string]RPC{}
+			a.speeds = map[string]json.RawMessage{}
+			a.answeredRequests = map[string]bool{}
 			a.mu.Unlock()
 			a.sendInfo()
 		loop:
@@ -192,6 +196,8 @@ func (a *Agent) codexLoop(ctx context.Context) {
 		a.ready = false
 		a.diagnostic = "无法连接原 Codex 实例，请检查本机端点；不会自动启动替代会话"
 		a.pending = map[string]RPC{}
+		a.speeds = map[string]json.RawMessage{}
+		a.answeredRequests = map[string]bool{}
 		a.mu.Unlock()
 		a.sendInfo()
 		select {
@@ -227,6 +233,7 @@ func (a *Agent) onEvent(ev RPC) {
 		}
 		json.Unmarshal(ev.Params, &p)
 		delete(a.pending, string(p.RequestID))
+		delete(a.answeredRequests, string(p.RequestID))
 	}
 	c := a.client
 	a.mu.Unlock()
@@ -253,6 +260,14 @@ func (a *Agent) onEvent(ev RPC) {
 	defer cancel()
 	if !a.threadAllowed(ctx, c, id) {
 		return
+	}
+	if ev.Method == "thread/settings/updated" {
+		var settings struct {
+			Settings map[string]json.RawMessage `json:"threadSettings"`
+		}
+		if json.Unmarshal(ev.Params, &settings) == nil {
+			a.rememberSpeed(id, settings.Settings)
+		}
 	}
 	a.mu.Lock()
 	s := a.relay
@@ -399,7 +414,10 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	if rpc.Method == "bridge/state" {
 		a.mu.Lock()
 		reqs := []RPC{}
-		for _, v := range a.pending {
+		for key, v := range a.pending {
+			if a.answeredRequests[key] {
+				continue
+			}
 			reqs = append(reqs, v)
 		}
 		a.mu.Unlock()
@@ -417,6 +435,9 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	}
 	if tid, _ := p["threadId"].(string); tid != "" && !a.threadAllowed(ctx, c, tid) {
 		return *Err("会话不在本机允许的项目范围内")
+	}
+	if rpc.Method == "bridge/questions" {
+		return a.questionHistory(ctx, c, p)
 	}
 	if cwd, ok := p["cwd"].(string); ok && !a.inScope(cwd) {
 		return *Err("项目目录未授权")
@@ -507,6 +528,9 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		obj["data"] = Raw(filtered)
 		out.Result = Raw(obj)
 	}
+	if out.Error == nil && (rpc.Method == "thread/read" || rpc.Method == "thread/resume" || rpc.Method == "thread/start" || rpc.Method == "thread/fork" || rpc.Method == "thread/settings/update") {
+		a.captureSettings(rpc.Method, p, &out)
+	}
 	out.ID = nil
 	if write {
 		a.mu.Lock()
@@ -534,8 +558,9 @@ func (a *Agent) respond(ctx context.Context, c *Client, p map[string]any) RPC {
 	requestID := Raw(p["requestId"])
 	a.mu.Lock()
 	pending, ok := a.pending[string(requestID)]
+	submitted := a.answeredRequests[string(requestID)]
 	a.mu.Unlock()
-	if !ok {
+	if !ok || submitted {
 		return *Err("审批已处理或失效，请刷新状态")
 	}
 	var params map[string]any
@@ -563,9 +588,10 @@ func (a *Agent) respond(ctx context.Context, c *Client, p map[string]any) RPC {
 			result = map[string]any{"permissions": map[string]any{}, "scope": "turn"}
 		}
 	case "item/tool/requestUserInput":
-		if _, ok := result["answers"].(map[string]any); !ok {
-			return *Err("回答格式错误")
+		if err := validateQuestionAnswers(params, result); err != nil {
+			return *Err(err.Error())
 		}
+		result = map[string]any{"answers": result["answers"]}
 	case "mcpServer/elicitation/request":
 		if result["action"] != "accept" && result["action"] != "decline" && result["action"] != "cancel" {
 			return *Err("响应格式错误")
@@ -576,6 +602,14 @@ func (a *Agent) respond(ctx context.Context, c *Client, p map[string]any) RPC {
 	if c.Respond(requestID, Raw(result)) != nil {
 		return *Err("发送失败，请重新同步审批状态")
 	}
+	a.mu.Lock()
+	if a.answeredRequests == nil {
+		a.answeredRequests = map[string]bool{}
+	}
+	if _, exists := a.pending[string(requestID)]; exists {
+		a.answeredRequests[string(requestID)] = true
+	}
+	a.mu.Unlock()
 	return RPC{Result: Raw(map[string]bool{"submitted": true})}
 }
 func Enroll(ctx context.Context, relay, code string, cfg *AgentConfig) error {

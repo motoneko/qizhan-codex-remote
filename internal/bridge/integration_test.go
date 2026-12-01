@@ -269,3 +269,97 @@ func TestQueueRunsOnlyAfterCompletionAndCanCancel(t *testing.T) {
 		t.Fatal("queue submitted more than once")
 	}
 }
+
+func TestInteractiveSettingsAreAuthenticatedAndConfirmed(t *testing.T) {
+	h := newHarness(t)
+	params := map[string]any{"threadId": "fixture-thread", "effort": "high", "serviceTier": "priority"}
+	status, _ := h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": bridge.Token(), "tab": "test-tab-123456789", "rpc": map[string]any{"method": "thread/settings/update", "params": params}})
+	if status != 403 {
+		t.Fatal("settings accepted without unlock", status)
+	}
+	status, _ = h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	if status != 200 {
+		t.Fatal("unlock failed")
+	}
+	command := bridge.Token()
+	for range 2 {
+		if r := h.rpc(command, "thread/settings/update", params); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+	}
+	if h.codex.Count("thread/settings/update") != 1 {
+		t.Fatal("settings replayed")
+	}
+	read := h.rpc(bridge.Token(), "thread/read", map[string]any{"threadId": "fixture-thread"})
+	if !bytes.Contains(read.Result, []byte(`"serviceTier":"priority"`)) || !bytes.Contains(read.Result, []byte(`"reasoningEffort":"high"`)) {
+		t.Fatal("confirmed settings lost on refresh", string(read.Result))
+	}
+	if r := h.rpc(bridge.Token(), "turn/settings/update", map[string]any{"threadId": "fixture-thread", "turnId": "turn", "serviceTier": nil}); r.Error != nil || !bytes.Contains(r.Result, []byte("applied")) {
+		t.Fatal("active turn controls not forwarded", r)
+	}
+	if h.codex.Count("turn/start") != 0 {
+		t.Fatal("settings created a model request")
+	}
+}
+
+func TestBlockingQuestionRoundtripAndValidation(t *testing.T) {
+	h := newHarness(t)
+	h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	h.rpc(bridge.Token(), "turn/start", map[string]any{"threadId": "fixture-thread", "input": []any{map[string]string{"type": "text", "text": "fixture:question"}}})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := h.rpc(bridge.Token(), "bridge/state", map[string]any{})
+		if bytes.Contains(r.Result, []byte("question-fixture")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("question not delivered")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	bad := h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "question-fixture", "result": map[string]any{"answers": map[string]any{}}})
+	if bad.Error == nil {
+		t.Fatal("missing answer submitted")
+	}
+	result := map[string]any{"answers": map[string]any{"environment": map[string]any{"answers": []string{"预览环境"}}}}
+	if good := h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "question-fixture", "result": result}); good.Error != nil {
+		t.Fatal(good.Error)
+	}
+	if again := h.rpc(bridge.Token(), "bridge/respond", map[string]any{"requestId": "question-fixture", "result": result}); again.Error == nil {
+		t.Fatal("question submitted twice")
+	}
+}
+
+func TestQuestionRecoveryFiltersNativeHistory(t *testing.T) {
+	h := newHarness(t)
+	h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	r := h.rpc(bridge.Token(), "turn/start", map[string]any{"threadId": "fixture-thread", "input": []any{map[string]string{"type": "text", "text": "fixture:async"}}})
+	var start struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	json.Unmarshal(r.Result, &start)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r = h.rpc(bridge.Token(), "bridge/questions", map[string]any{"threadId": "fixture-thread", "turnId": start.Turn.ID})
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if bytes.Contains(r.Result, []byte("async-question")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("question history missing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if bytes.Contains(r.Result, []byte("fixture:async")) {
+		t.Fatal("ordinary transcript leaked into question-only history")
+	}
+	h.rpc(bridge.Token(), "turn/steer", map[string]any{"threadId": "fixture-thread", "expectedTurnId": start.Turn.ID, "input": []any{map[string]string{"type": "text", "text": "<send_user_message_question_reply>\n[{\"answer\":\"Green\",\"question\":\"Color?\",\"questionItemId\":\"id\"}]\n</send_user_message_question_reply>"}}})
+	r = h.rpc(bridge.Token(), "bridge/questions", map[string]any{"threadId": "fixture-thread", "turnId": start.Turn.ID})
+	if !bytes.Contains(r.Result, []byte("questionItemId")) {
+		t.Fatal("answer omitted from recovery")
+	}
+}

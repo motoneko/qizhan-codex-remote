@@ -58,6 +58,12 @@ try {
     );
   assert.notEqual(bg, "rgba(0, 0, 0, 0)");
   assert.notEqual(bg, "rgb(255, 255, 255)");
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "推理强度", exact: true })
+      .isDisabled(),
+    true,
+  );
   await page.getByRole("button", { name: "只读模式", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog
@@ -107,6 +113,209 @@ try {
     .locator(".turn-answer")
     .getByText("审批响应已收到，测试完成。", { exact: true })
     .waitFor({ timeout: 15000 });
+  // Interactions traverse the real relay and connector, including TOTP and protocol validation.
+  const interactionRequests = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/codex/api/rpc"))
+      interactionRequests.push(request.postDataJSON().rpc);
+  });
+  const composer = page.getByRole("textbox", { name: "给 Codex 的指令" });
+  async function command(text) {
+    await composer.fill(text);
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+  }
+  await page
+    .getByRole("combobox", { name: "推理强度", exact: true })
+    .selectOption("high");
+  await page.getByText(/已保存本会话设置/).waitFor();
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "推理强度", exact: true })
+      .inputValue(),
+    "high",
+  );
+  await page.getByRole("button", { name: "开启 Fast", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Fast 已开启", exact: true })
+    .waitFor();
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "速度档位", exact: true })
+      .inputValue(),
+    "priority",
+  );
+  await command("/fast off");
+  await page.getByRole("button", { name: "开启 Fast", exact: true }).waitFor();
+  await command("/model fixture-model --reasoning=low --speed=ultrafast");
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="速度档位"]').value === "ultrafast",
+  );
+  await command("/not-a-command");
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "未支持 /not-a-command" })
+    .waitFor();
+  assert.equal(await composer.inputValue(), "/not-a-command");
+  assert.equal(
+    interactionRequests.some((r) =>
+      ["turn/start", "turn/steer", "bridge/queue/add"].includes(r.method),
+    ),
+    false,
+    "slash commands became model input",
+  );
+  await command("fixture:question");
+  const questions = page.locator(".approval .question-form");
+  await questions.getByText("部署到哪里？", { exact: true }).waitFor();
+  assert.equal(
+    await questions
+      .getByRole("button", { name: "提交回答", exact: true })
+      .isDisabled(),
+    true,
+  );
+  await questions.getByRole("button", { name: /预览环境/ }).click();
+  assert.equal(
+    await questions
+      .getByRole("button", { name: /预览环境/ })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  await questions
+    .getByRole("textbox", { name: "部署到哪里？ 自定义回答", exact: true })
+    .fill("预览环境，验证后再发布");
+  let failAnswer = true;
+  const failOnce = async (route) => {
+    if (
+      route.request().postDataJSON().rpc.method === "bridge/respond" &&
+      failAnswer
+    ) {
+      failAnswer = false;
+      return route.fulfill({
+        json: { error: { message: "回答暂未送达，请重试" } },
+      });
+    }
+    return route.continue();
+  };
+  await page.route("**/codex/api/rpc", failOnce);
+  await questions
+    .getByRole("button", { name: "提交回答", exact: true })
+    .click();
+  await questions
+    .getByRole("alert")
+    .filter({ hasText: "回答暂未送达" })
+    .waitFor();
+  assert.equal(
+    await questions.getByRole("textbox").inputValue(),
+    "预览环境，验证后再发布",
+  );
+  await questions
+    .getByRole("button", { name: "提交回答", exact: true })
+    .click();
+  await questions.waitFor({ state: "detached" });
+  await page.unroute("**/codex/api/rpc", failOnce);
+  await page.getByRole("button", { name: "发送", exact: true }).waitFor();
+  await command("fixture:async");
+  const asyncQuestion = page.locator(".async-questions");
+  await asyncQuestion
+    .getByText("你希望采用哪种配色？", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page
+      .locator(".turn-running .turn-toggle")
+      .getAttribute("aria-expanded"),
+    "false",
+    "question forced full trace load",
+  );
+  // A question must steer now even if the ordinary composer is set to queue.
+  await page.getByRole("combobox", { name: "发送方式", exact: true }).click();
+  await page.getByRole("option", { name: "完成后执行", exact: true }).click();
+  await asyncQuestion
+    .getByRole("button", { name: "原来的配色", exact: true })
+    .click();
+  await asyncQuestion
+    .getByRole("button", { name: "提交回答", exact: true })
+    .click();
+  await asyncQuestion
+    .getByText("已回答 Codex 的提问", { exact: true })
+    .waitFor();
+  const answerRPC = interactionRequests.find(
+    (r) =>
+      r.method === "turn/steer" &&
+      r.params.input?.[0]?.text.includes("send_user_message_question_reply"),
+  );
+  assert.ok(answerRPC);
+  assert.ok(answerRPC.params.expectedTurnId);
+  const answer = JSON.parse(answerRPC.params.input[0].text.split("\n")[1]);
+  assert.equal(
+    answer[0].questionItemId,
+    '["request_user_input_async","async-question",0]',
+  );
+  assert.equal(answer[0].answer, "原来的配色");
+  // Old runtimes can accept future settings but reject live-step updates.
+  const unsupportedLive = (route) =>
+    route.request().postDataJSON().rpc.method === "turn/settings/update"
+      ? route.fulfill({
+          json: { error: { message: "requires step_model_switching" } },
+        })
+      : route.continue();
+  await page.route("**/codex/api/rpc", unsupportedLive);
+  await page
+    .getByRole("combobox", { name: "推理强度", exact: true })
+    .selectOption("high");
+  await page
+    .getByText(/当前轮次未更新：requires step_model_switching/)
+    .waitFor();
+  await page.unroute("**/codex/api/rpc", unsupportedLive);
+  await page.getByRole("button", { name: "停止当前执行", exact: true }).click();
+  await page.getByRole("button", { name: "发送", exact: true }).waitFor();
+  await page.reload();
+  await page.locator(".directory-toggle").first().click();
+  await page.getByRole("button", { name: /协议集成测试/ }).click();
+  await page
+    .locator(".async-questions")
+    .getByText("已回答 Codex 的提问", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator(".async-questions .question-form").count(),
+    0,
+    "answered question reopened after refresh",
+  );
+  assert.equal(
+    await page
+      .getByRole("combobox", { name: "速度档位", exact: true })
+      .inputValue(),
+    "ultrafast",
+    "confirmed speed lost on refresh",
+  );
+  // A reload creates a new tab identity; let the old 15-second writer lease expire.
+  await page.waitForTimeout(16000);
+  // Select a model with no Fast tier; never fabricate a choice.
+  await page
+    .getByRole("combobox", { name: "会话模型", exact: true })
+    .selectOption("standard-model");
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="会话模型"]').value ===
+      "standard-model",
+  );
+  assert.equal(await page.getByRole("button", { name: /Fast/ }).count(), 0);
+  await command("/fast on");
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "当前模型未提供 Fast" })
+    .waitFor();
+  await composer.fill("");
+  await page
+    .getByRole("combobox", { name: "会话模型", exact: true })
+    .selectOption("fixture-model");
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="会话模型"]').value ===
+      "fixture-model",
+  );
+  console.log(
+    "PASS real browser interactions: model/reasoning/Fast controls, commands are not prompts, blocking answer retry, live async answer identity, queue bypass, refresh, unsupported live settings and missing Fast tier",
+  );
   await mkdir("test-results", { recursive: true });
   // Reproduce a previously selected computer being offline before setup opens.
   const unavailableList = async (route) => {
