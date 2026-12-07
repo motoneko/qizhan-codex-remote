@@ -173,7 +173,23 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		if p["archived"] == true {
 			return RPC{Result: Raw(acpObj{"data": []any{}})}, nil
 		}
-		return a.listing(ctx)
+		r, err := a.listing(ctx)
+		if err != nil || r.Error != nil {
+			return r, err
+		}
+		query := strings.ToLower(strings.TrimSpace(str(p["searchTerm"])))
+		if query != "" {
+			data := acpResult(r)
+			rows := []acpObj{}
+			for _, row := range objs(data["data"]) {
+				if strings.Contains(strings.ToLower(str(row["name"])+" "+str(row["preview"])), query) {
+					rows = append(rows, row)
+				}
+			}
+			data["data"] = rows
+			r.Result = Raw(data)
+		}
+		return r, nil
 	}
 	if method == "thread/start" {
 		r, e := a.wire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
