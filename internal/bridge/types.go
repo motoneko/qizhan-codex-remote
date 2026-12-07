@@ -35,6 +35,7 @@ type Envelope struct {
 	Error string `json:"error,omitempty"`
 }
 type Info struct {
+	Provider     string   `json:"provider,omitempty"`
 	Name         string   `json:"name"`
 	Platform     string   `json:"platform"`
 	Version      string   `json:"version"`

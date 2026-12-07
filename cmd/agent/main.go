@@ -24,6 +24,8 @@ func main() {
 	name := fs.String("name", "我的电脑", "device name")
 	endpoint := fs.String("endpoint", "unix://"+filepath.Join(home, ".codex", "app-server-control", "app-server-control.sock"), "existing app-server endpoint")
 	endpointFile := fs.String("endpoint-file", "", "desktop bridge private endpoint file")
+	provider := fs.String("provider", "codex", "backend: codex or agy")
+	agyBinary := fs.String("agy-binary", "agy", "local agy executable")
 	projects := fs.String("projects", "", "allowed project roots, separated by ;")
 	bundlePath := fs.String("bundle", "", "downloaded pairing.json; contains a short-lived one-time code")
 	command := "run"
@@ -66,7 +68,10 @@ func main() {
 				log.Fatal("Project folder does not exist; pairing was not submitted.")
 			}
 		}
-		cfg = bridge.AgentConfig{Relay: *relay, Name: *name, Endpoint: *endpoint, EndpointFile: *endpointFile, Projects: strings.Split(*projects, ";"), Journal: filepath.Join(filepath.Dir(*path), "commands.json")}
+		if *provider != "codex" && *provider != "agy" {
+			log.Fatal("invalid provider")
+		}
+		cfg = bridge.AgentConfig{Provider: *provider, AgyBinary: *agyBinary, Relay: *relay, Name: *name, Endpoint: *endpoint, EndpointFile: *endpointFile, Projects: strings.Split(*projects, ";"), Journal: filepath.Join(filepath.Dir(*path), "commands.json")}
 		if pairCode == "" {
 			fmt.Fprint(os.Stderr, "Paste the one-time pairing code: ")
 			pairCode, _ = bufio.NewReader(os.Stdin).ReadString('\n')

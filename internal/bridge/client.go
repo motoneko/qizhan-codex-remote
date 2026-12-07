@@ -15,6 +15,7 @@ import (
 )
 
 type Client struct {
+	acp     *acpAdapter
 	socket  *Socket
 	mu      sync.Mutex
 	pending map[string]chan RPC
@@ -59,7 +60,13 @@ func Connect(ctx context.Context, endpoint, token string) (*Client, error) {
 	c.socket.Write(RPC{Method: "initialized"})
 	return c, nil
 }
-func (c *Client) Close() { c.socket.C.Close() }
+func (c *Client) Close() {
+	if c.acp != nil {
+		c.acp.wire.close()
+		return
+	}
+	c.socket.C.Close()
+}
 func (c *Client) read() {
 	defer close(c.Done)
 	defer close(c.Events)
@@ -89,6 +96,9 @@ func (c *Client) read() {
 	}
 }
 func (c *Client) Call(ctx context.Context, method string, params any) (RPC, error) {
+	if c.acp != nil {
+		return c.acp.call(ctx, method, params)
+	}
 	id := Raw(c.next.Add(1))
 	ch := make(chan RPC, 1)
 	c.mu.Lock()
@@ -108,5 +118,8 @@ func (c *Client) Call(ctx context.Context, method string, params any) (RPC, erro
 	}
 }
 func (c *Client) Respond(id json.RawMessage, result json.RawMessage) error {
+	if c.acp != nil {
+		return c.acp.respond(id, result)
+	}
 	return c.socket.Write(RPC{ID: id, Result: result})
 }
