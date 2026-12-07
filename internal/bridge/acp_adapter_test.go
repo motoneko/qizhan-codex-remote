@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -147,5 +149,26 @@ func TestACPApprovalNeverGrantsPersistentPermission(t *testing.T) {
 		if e := a.respond(Raw(91), Raw(acpObj{"decision": "accept"})); e == nil {
 			t.Fatal("approval replay accepted")
 		}
+	}
+}
+
+func TestACPProjectPaths(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "中文笔记")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	encoded := filepath.Join(root, url.PathEscape("中文笔记"))
+	if acpProjectPath(encoded) != path {
+		t.Fatal("encoded Unicode cwd was not resolved")
+	}
+	if err := os.Mkdir(encoded, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if acpProjectPath(encoded) != encoded {
+		t.Fatal("literal percent path must win")
+	}
+	if acpProjectPath("/missing/%zz") != "/missing/%zz" {
+		t.Fatal("invalid escapes changed")
 	}
 }

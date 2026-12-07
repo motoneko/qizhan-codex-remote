@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,7 +98,7 @@ func (a *acpAdapter) listing(ctx context.Context) (RPC, error) {
 				continue
 			}
 			updated, _ := time.Parse(time.RFC3339Nano, str(s["updatedAt"]))
-			meta := acpObj{"id": id, "cwd": s["cwd"], "name": s["title"], "preview": s["title"], "updatedAt": updated.Unix(), "status": acpObj{"type": "idle"}}
+			meta := acpObj{"id": id, "cwd": acpProjectPath(str(s["cwd"])), "name": s["title"], "preview": s["title"], "updatedAt": updated.Unix(), "status": acpObj{"type": "idle"}}
 			a.mu.Lock()
 			existing := a.sessions[id]
 			if existing == nil {
@@ -171,7 +173,23 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		if p["archived"] == true {
 			return RPC{Result: Raw(acpObj{"data": []any{}})}, nil
 		}
-		return a.listing(ctx)
+		r, err := a.listing(ctx)
+		if err != nil || r.Error != nil {
+			return r, err
+		}
+		query := strings.ToLower(strings.TrimSpace(str(p["searchTerm"])))
+		if query != "" {
+			data := acpResult(r)
+			rows := []acpObj{}
+			for _, row := range objs(data["data"]) {
+				if strings.Contains(strings.ToLower(str(row["name"])+" "+str(row["preview"])), query) {
+					rows = append(rows, row)
+				}
+			}
+			data["data"] = rows
+			r.Result = Raw(data)
+		}
+		return r, nil
 	}
 	if method == "thread/start" {
 		r, e := a.wire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
@@ -494,4 +512,19 @@ func (a *acpAdapter) respond(id json.RawMessage, result json.RawMessage) error {
 	}
 	delete(a.approvals, string(id))
 	return nil
+}
+
+// Some agy builds serialize non-ASCII cwd segments as URI escapes. Preserve
+// real literal-percent directories first; scope checks still resolve symlinks.
+func acpProjectPath(raw string) string {
+	if info, err := os.Stat(raw); err == nil && info.IsDir() {
+		return raw
+	}
+	decoded, err := url.PathUnescape(raw)
+	if err == nil {
+		if info, err := os.Stat(decoded); err == nil && info.IsDir() {
+			return decoded
+		}
+	}
+	return raw
 }
