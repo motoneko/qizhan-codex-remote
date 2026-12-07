@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,7 +98,7 @@ func (a *acpAdapter) listing(ctx context.Context) (RPC, error) {
 				continue
 			}
 			updated, _ := time.Parse(time.RFC3339Nano, str(s["updatedAt"]))
-			meta := acpObj{"id": id, "cwd": s["cwd"], "name": s["title"], "preview": s["title"], "updatedAt": updated.Unix(), "status": acpObj{"type": "idle"}}
+			meta := acpObj{"id": id, "cwd": acpProjectPath(str(s["cwd"])), "name": s["title"], "preview": s["title"], "updatedAt": updated.Unix(), "status": acpObj{"type": "idle"}}
 			a.mu.Lock()
 			existing := a.sessions[id]
 			if existing == nil {
@@ -494,4 +496,19 @@ func (a *acpAdapter) respond(id json.RawMessage, result json.RawMessage) error {
 	}
 	delete(a.approvals, string(id))
 	return nil
+}
+
+// Some agy builds serialize non-ASCII cwd segments as URI escapes. Preserve
+// real literal-percent directories first; scope checks still resolve symlinks.
+func acpProjectPath(raw string) string {
+	if info, err := os.Stat(raw); err == nil && info.IsDir() {
+		return raw
+	}
+	decoded, err := url.PathUnescape(raw)
+	if err == nil {
+		if info, err := os.Stat(decoded); err == nil && info.IsDir() {
+			return decoded
+		}
+	}
+	return raw
 }
