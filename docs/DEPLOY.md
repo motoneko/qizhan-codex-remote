@@ -43,6 +43,6 @@ CI 产物提供 `qizhan-agent.exe` 与 `qizhan-desktop-bridge.exe`。
 
 桌面更新后需重新检查真实 codex.exe 路径和兼容性。恢复原启动方式只需关闭桥接启动的桌面，然后使用原有快捷方式启动；没有持久修改系统 CODEX_CLI_PATH。撤销网站设备后连接程序将无法再接入。
 
-## 私有 GitHub 仓库
+## GitHub 发布
 
-仓库必须保持 Private。使用功能分支与 PR；包含 Linux race / 浏览器、Windows 原生凭据测试和容器检查，全部成功才合入。产物通过私有 Actions artifacts 下载；不能把 GitHub 私有仓库访问令牌放在网站前端。
+仓库公开发布，代码采用 MIT。使用功能分支与 PR；包含 Linux race / 浏览器、Windows 原生凭据测试和容器检查，全部成功才合入。构建产物通过 GitHub Actions artifacts 下载；运行凭据、生产配置和个性化配对包不得上传。不能把 GitHub 访问令牌放在网站前端。

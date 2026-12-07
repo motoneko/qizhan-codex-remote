@@ -2,7 +2,7 @@
 
 在栖站网页 / 手机 PWA 查看并控制自己电脑上的 Codex 会话。Windows、WSL/Linux 与 macOS 分别配对，代码仍在对应电脑环境执行；VPS 只处理中转、设备认证和短期事件缓冲。
 
-仓库保持 **Private**。原创代码采用 [MIT](LICENSE)，第三方许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。私有可见性不意味着已经公开开源。项目不打包、不修改 Codex 桌面应用。
+本项目公开发布，原创代码采用 [MIT](LICENSE)，第三方许可见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。运行凭据、设备绑定、个人会话和生产配置不属于仓库内容。项目不打包、不修改 Codex 桌面应用。
 
 ## 能力
 
