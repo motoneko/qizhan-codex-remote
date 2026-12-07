@@ -1,32 +1,45 @@
 import type { Obj } from "./api";
+// Snapshot order is authoritative; retain local-only rows beside their next
+// shared anchor (or at the tail). Value precedence is independent of ordering.
+export function mergeOrder(old: Obj[], incoming: Obj[], prepend = false): string[] {
+  const known = new Set(incoming.map(x => x.id));
+  if (!old.some(x => known.has(x.id)))
+    return [...new Set((prepend ? [...incoming, ...old] : [...old, ...incoming]).map(x => x.id))];
+  const before = new Map<string, string[]>();
+  let pending: string[] = [];
+  let lastShared: string | undefined;
+  for (const row of old) {
+    if (known.has(row.id)) { before.set(row.id, pending); pending = []; lastShared = row.id; }
+    else pending.push(row.id);
+  }
+  return [...new Set(incoming.flatMap(row => [...(before.get(row.id) || []), row.id, ...(row.id === lastShared ? pending : [])]))];
+}
 export function mergeItems(
-  old: Obj[] = [],
-  incoming: Obj[] = [],
-  prepend = false,
+  old: Obj[] = [], incoming: Obj[] = [], prepend = false, preferOld = false,
 ): Obj[] {
-  const byID = new Map(old.map((item) => [item.id, item]));
+  const byID = new Map(old.map(item => [item.id, item]));
   for (const item of incoming)
-    byID.set(item.id, { ...byID.get(item.id), ...item });
-  const order = prepend ? [...incoming, ...old] : [...old, ...incoming];
-  return [...new Set(order.map((item) => item.id))].map((id) => byID.get(id)!);
+    byID.set(item.id, preferOld ? {...item, ...byID.get(item.id)} : {...byID.get(item.id), ...item});
+  return mergeOrder(old, incoming, prepend).map(id => byID.get(id)!);
 }
 export function mergeHistory(
   old: Obj[],
   incoming: Obj[],
   older = false,
+  preferOld = false,
 ): Obj[] {
   const map = new Map(old.map((turn) => [turn.id, turn]));
   for (const turn of incoming) {
     const previous = map.get(turn.id);
     map.set(turn.id, {
-      ...previous,
-      ...turn,
+      ...(preferOld ? { ...turn, ...previous } : { ...previous, ...turn }),
       items:
         previous?.itemsLoaded && turn.itemsView !== "full"
-          ? mergeItems(previous.items, turn.items)
+          ? mergeItems(previous.items, turn.items, false, preferOld)
           : mergeItems(
               (previous?.items || []).filter(
                 (item: Obj) =>
+                  preferOld ||
                   item.questions?.length ||
                   (item.type === "userMessage" &&
                     item.content?.some((c: Obj) =>
@@ -37,12 +50,13 @@ export function mergeHistory(
                   turn.items?.some((next: Obj) => next.id === item.id),
               ),
               turn.items || [],
+              false,
+              preferOld,
             ),
       itemsLoaded: previous?.itemsLoaded || turn.itemsView === "full",
     });
   }
-  const order = older ? [...incoming, ...old] : [...old, ...incoming];
-  return [...new Set(order.map((turn) => turn.id))].map((id) => map.get(id)!);
+  return mergeOrder(old, incoming, older).map(id => map.get(id)!);
 }
 // Events may arrive before history or item/started. Materialize placeholders and
 // update them in place so streaming text is not lost or moved to the end.
