@@ -461,7 +461,7 @@ function App() {
                 items: pageCursor
                   ? mergeItems(t.items, items, true)
                   : eventVersion.current !== version
-                    ? mergeItems(items, t.items)
+                    ? mergeItems(t.items, items, false, true)
                     : t.itemsLoaded
                       ? mergeItems(t.items, items)
                       : items,
@@ -594,9 +594,7 @@ function App() {
       if (more) rememberScroll();
       // Do not overwrite streamed deltas with an older in-flight HTTP snapshot.
       setTurns((old) =>
-        eventVersion.current === version
-          ? mergeHistory(old, loaded, more)
-          : mergeHistory(loaded, old),
+        mergeHistory(old, loaded, more, eventVersion.current !== version),
       );
       setCursor(res.nextCursor || null);
       const latestTurn = loaded.at(-1);

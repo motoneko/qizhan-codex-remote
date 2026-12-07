@@ -149,3 +149,26 @@ test("conversation answers stay outside the trace, including older unphased hist
     [],
   );
 });
+
+test("history orders late-arriving earlier turns before live turns without replacing deltas", () => {
+  const live = [{id:"new",status:"inProgress",items:[{id:"a",text:"fresh delta"}]}];
+  const snapshot = [{id:"old",items:[]},{id:"new",status:"inProgress",items:[{id:"u",type:"userMessage"},{id:"a",text:"stale"}]}];
+  const merged = mergeHistory(live,snapshot,false,true);
+  assert.deepEqual(merged.map(x=>x.id),["old","new"]);
+  assert.deepEqual(merged[1].items.map(x=>x.id),["u","a"]);
+  assert.equal(merged[1].items[1].text,"fresh delta");
+});
+test("full detail restores omitted middle items and repairs existing inverted order", () => {
+  const merged = mergeItems([{id:"answer"},{id:"user"}], [{id:"user"},{id:"tool"},{id:"answer"}]);
+  assert.deepEqual(merged.map(x=>x.id),["user","tool","answer"]);
+  const old = [{id:"first",items:[]},{id:"last",items:[]}];
+  const result = mergeHistory(old,[{id:"first",items:[]},{id:"middle",items:[]},{id:"last",items:[]}]);
+  assert.deepEqual(result.map(x=>x.id),["first","middle","last"]);
+});
+test("history racing with events preserves older pages and live-only items", () => {
+ const old=[{id:"older",items:[]},{id:"recent",items:[{id:"u"},{id:"a",text:"new"},{id:"tool"}]}];
+ const result=mergeHistory(old,[{id:"recent",items:[{id:"u"},{id:"a",text:"old"}]}],false,true);
+ assert.deepEqual(result.map(x=>x.id),["older","recent"]);
+ assert.deepEqual(result[1].items.map(x=>x.id),["u","a","tool"]);
+ assert.equal(result[1].items[1].text,"new");
+});
