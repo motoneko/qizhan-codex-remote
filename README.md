@@ -108,3 +108,13 @@ updated together for this revalidation policy to reach the browser. This update
 requires only the server relay, not reinstalling or restarting desktop agents.
 `tests/performance.mjs` checks the initial size budget, lazy rendering, absence of
 large CJK downloads, real browser revalidation and access after logout.
+
+## agy / Antigravity 遥控台
+
+栖站 `/agy/` 进入 `/codex/?provider=agy`，共享已登录身份、七天控制授权和安全中转，设备与 Codex 分开显示。连接程序配置 `provider: "agy"` 后启动本机 `agy acp --stdio`；不开放本机端口，不复制 Google 凭据，不添加跳过权限参数。需先在本机安装并登录 agy。
+
+使用独立配置：`qizhan-agent pair --provider agy --config ~/.qizhan-agy/agent.json --projects '/允许的项目目录'`，配对码在终端提示时输入；启动 `qizhan-agent run --config ~/.qizhan-agy/agent.json`。可用 `--agy-binary /absolute/path/agy` 指定二进制。
+
+支持按目录查看近期保存会话、加载历史、新建会话、文本与原生斜杠指令、实时回复及工具过程、按轮折叠、任务排队、停止和单次权限批准/拒绝。使用 agy 原有本机模型设置；不把 Codex Fast、归档等不兼容操作伪装成可用。当前已打开仅表示本连接程序加载的 ACP 会话；CLI 已保存历史可恢复，但不宣称接管另一个终端中正在执行的进程。避免同时在两个客户端向同一个会话发送任务。
+
+`QIZHAN_TEST_AGY=/path/to/agy` 可启用 `TestACPReal`，仅创建临时测试会话并验证固定回复，不打印个人会话内容。

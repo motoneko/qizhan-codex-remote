@@ -17,6 +17,8 @@ import (
 )
 
 type AgentConfig struct {
+	Provider       string   `json:"provider,omitempty"`
+	AgyBinary      string   `json:"agyBinary,omitempty"`
 	Relay          string   `json:"relay"`
 	ID             string   `json:"id"`
 	Token          string   `json:"token"`
@@ -49,6 +51,9 @@ type Agent struct {
 }
 
 func NewAgent(cfg AgentConfig) (*Agent, error) {
+	if cfg.Provider != "" && cfg.Provider != "codex" && cfg.Provider != "agy" {
+		return nil, errors.New("unsupported backend provider")
+	}
 	u, e := url.Parse(cfg.Relay)
 	if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || (u.Scheme != "https" && (u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost"))) {
 		return nil, errors.New("relay must be an HTTPS origin")
@@ -90,7 +95,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return Info{Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: []string{"interactive-settings"}}
+	caps := []string{"interactive-settings"}
+	if a.cfg.Provider == "agy" {
+		caps = []string{"agy-acp"}
+	}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -165,7 +174,17 @@ func (a *Agent) codexLoop(ctx context.Context) {
 			token = strings.TrimSpace(string(b))
 		}
 		conctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		c, e := Connect(conctx, endpoint, token)
+		var c *Client
+		var e error
+		if a.cfg.Provider == "agy" {
+			binary := a.cfg.AgyBinary
+			if binary == "" {
+				binary = "agy"
+			}
+			c, e = ConnectACP(conctx, binary)
+		} else {
+			c, e = Connect(conctx, endpoint, token)
+		}
 		cancel()
 		if e == nil {
 			a.mu.Lock()
@@ -183,6 +202,8 @@ func (a *Agent) codexLoop(ctx context.Context) {
 				case <-ctx.Done():
 					c.Close()
 					break loop
+				case <-c.Done:
+					break loop
 				case ev, ok := <-c.Events:
 					if !ok {
 						break loop
@@ -195,6 +216,9 @@ func (a *Agent) codexLoop(ctx context.Context) {
 		a.client = nil
 		a.ready = false
 		a.diagnostic = "无法连接原 Codex 实例，请检查本机端点；不会自动启动替代会话"
+		if a.cfg.Provider == "agy" {
+			a.diagnostic = "无法启动 agy ACP，请检查本机 agy 路径与登录状态"
+		}
 		a.pending = map[string]RPC{}
 		a.speeds = map[string]json.RawMessage{}
 		a.answeredRequests = map[string]bool{}

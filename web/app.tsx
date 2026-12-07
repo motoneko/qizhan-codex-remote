@@ -1,3 +1,5 @@
+import {isAgy, backendName} from "./backend";
+import {AgySetup} from "./agy-setup";
 import React, { useState, useEffect, useRef, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -234,7 +236,7 @@ function App() {
     [newChat, setNewChat] = useState(false),
     [search, setSearch] = useState(""),
     [archived, setArchived] = useState(false),
-    [showLoaded, setShowLoaded] = useState(true),
+    [showLoaded, setShowLoaded] = useState(!isAgy),
     [directory, setDirectory] = useState(""),
     [loadingThreads, setLoadingThreads] = useState(false),
     [project, setProject] = useState(""),
@@ -313,7 +315,7 @@ function App() {
     setDevice(id);
   }
   async function refreshDevices() {
-    const ds = await api("devices");
+    const ds = (await api("devices")).filter((x: Obj) => (x.device.info.provider === "agy") === isAgy);
     ds.sort((a: Obj, b: Obj) => {
       const rank = (x: Obj) => (x.online ? (x.device.info.ready ? 2 : 1) : 0);
       return rank(b) - rank(a) || a.device.name.localeCompare(b.device.name);
@@ -1067,7 +1069,7 @@ function App() {
   async function send() {
     if (!thread || !canWrite || sending.current || (!draft.trim() && !image))
       return;
-    const command = parseCommand(draft);
+    const command = isAgy ? null : parseCommand(draft);
     if (command) {
       if (image) throw new Error("交互命令不能附带图片，请先移除图片。");
       sending.current = true;
@@ -1091,7 +1093,7 @@ function App() {
     const id = thread.id,
       originalDraft = draft,
       originalImage = image;
-    const queued = !!active && sendMode === "queue";
+    const queued = !!active && (isAgy || sendMode === "queue");
     const method = queued
       ? "bridge/queue/add"
       : active
@@ -1135,7 +1137,7 @@ function App() {
   async function createThread() {
     const r = await rpc(device, "thread/start", {
       cwd: project,
-      ...(model ? { model } : {}),
+      ...(!isAgy && model ? { model } : {}),
     });
     setNewChat(false);
     await loadThreads();
@@ -1143,6 +1145,7 @@ function App() {
   }
   function renderModelControls() {
     if (!thread) return null;
+    if(isAgy) return <p className="muted">agy 保留本机模型和权限设置。可输入原生斜杠命令；执行中发送的指令会排队。Fast 是 Codex 功能，不适用于 agy。</p>;
     return (
       <>
         <div className="model-controls" aria-label="会话模型设置">
@@ -1287,7 +1290,7 @@ function App() {
           栖站
         </a>
         <div>
-          <Title size="small">Codex 遥控台</Title>
+          <Title size="small">{backendName} 遥控台</Title>
           <p className="muted">把电脑上的工作，带在身边。</p>
         </div>
         <div className="row">
@@ -1348,7 +1351,7 @@ function App() {
           </Button>
         </div>
       )}
-      {setup && (
+      {setup && (isAgy ? <AgySetup control={control} onUnlock={()=>setSettings(true)} onClose={()=>setSetup(false)} /> :
         <DeviceSetup
           control={control}
           onUnlock={() => setSettings(true)}
@@ -1380,7 +1383,7 @@ function App() {
               <p className="muted">
                 {d?.device.info.platform} ·{" "}
                 {online
-                  ? "Codex 已连接"
+                  ? `${backendName} 已连接`
                   : d?.device.info.diagnostic || "等待连接"}
               </p>
               <Button
@@ -1414,7 +1417,7 @@ function App() {
                 options={[
                   { key: "all", label: "全部未归档 · 最近更新" },
                   { key: "loaded", label: "当前已打开" },
-                  { key: "archived", label: "已归档" },
+                  ...(!isAgy ? [{ key: "archived", label: "已归档" }] : []),
                 ]}
               />
               <Select
@@ -1437,7 +1440,7 @@ function App() {
               </p>
               {showLoaded && (
                 <p className="muted">
-                  当前已打开指连接到同一个 Codex 后台的会话；其他后台、其他 WSL
+                  当前已打开指本连接程序可控制的会话；其他后台、其他 WSL
                   发行版及 Windows 桌面需分别连接。
                 </p>
               )}
@@ -1632,7 +1635,7 @@ function App() {
                   </Button>
                 </div>
               </div>
-              <details className="session-options">
+              {!isAgy && <details className="session-options">
                 <summary>模型、分支与会话操作</summary>
                 <p>
                   Provider：{thread.modelProvider} · 模型：
@@ -1670,7 +1673,7 @@ function App() {
                     {archived ? "恢复归档" : "归档"}
                   </Button>
                 </div>
-              </details>
+              </details>}
               <div
                 className="timeline"
                 ref={timeline}
@@ -1884,7 +1887,7 @@ function App() {
                   </div>
                 )}
                 <label className="sr-only" htmlFor="message">
-                  给 Codex 的指令
+                  给 {backendName} 的指令
                 </label>
                 <textarea
                   id="message"

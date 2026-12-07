@@ -1,3 +1,4 @@
+import {backendID} from "./backend";
 import React, { useEffect, useState } from "react";
 import { lockPortal } from "./api";
 export function PortalNavigation() {
@@ -29,8 +30,8 @@ export function PortalNavigation() {
         <a
           key={link.id}
           href={link.href}
-          className={link.id === "codex" ? "active" : ""}
-          aria-current={link.id === "codex" ? "page" : undefined}
+          className={link.id === backendID ? "active" : ""}
+          aria-current={link.id === backendID ? "page" : undefined}
         >
           {link.title}
         </a>
