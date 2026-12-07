@@ -7,11 +7,12 @@ export function mergeOrder(old: Obj[], incoming: Obj[], prepend = false): string
     return [...new Set((prepend ? [...incoming, ...old] : [...old, ...incoming]).map(x => x.id))];
   const before = new Map<string, string[]>();
   let pending: string[] = [];
+  let lastShared: string | undefined;
   for (const row of old) {
-    if (known.has(row.id)) { before.set(row.id, pending); pending = []; }
+    if (known.has(row.id)) { before.set(row.id, pending); pending = []; lastShared = row.id; }
     else pending.push(row.id);
   }
-  return [...new Set([...incoming.flatMap(row => [...(before.get(row.id) || []), row.id]), ...pending])];
+  return [...new Set(incoming.flatMap(row => [...(before.get(row.id) || []), row.id, ...(row.id === lastShared ? pending : [])]))];
 }
 export function mergeItems(
   old: Obj[] = [], incoming: Obj[] = [], prepend = false, preferOld = false,
