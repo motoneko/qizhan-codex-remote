@@ -370,6 +370,10 @@ func (a *acpAdapter) onEvent(r RPC) {
 		}
 		return
 	}
+	if len(r.ID) > 0 {
+		_ = a.wire.send(RPC{ID: r.ID, Error: &RPCError{Code: -32601, Message: "Unsupported ACP client request"}})
+		return
+	}
 	if r.Method != "session/update" || s == nil {
 		return
 	}

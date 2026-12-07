@@ -173,6 +173,7 @@ function Approval({
   );
 }
 function App() {
+ useEffect(()=>{document.title=`${backendName} 遥控台 · 栖站`;},[]);
   const view = useWorkspaceView();
   const [questionPages, setQuestionPages] = useState<Record<string, Obj>>({});
   const questionInFlight = useRef(new Set<string>());
@@ -1937,12 +1938,12 @@ function App() {
                       size="small"
                       icon={<PlusIcon />}
                       aria-label="添加图片"
-                      disabled={!canWrite}
+                      disabled={!canWrite || isAgy}
                     >
                       <span className="upload-label">添加图片</span>
                     </Button>
                   </Upload>
-                  {active && (
+                  {active && !isAgy && (
                     <Select
                       aria-label="发送方式"
                       options={[
@@ -1962,7 +1963,7 @@ function App() {
                     onClick={() => action(send)}
                   >
                     {active
-                      ? sendMode === "queue"
+                      ? (isAgy || sendMode === "queue")
                         ? "加入队列"
                         : "补充指令"
                       : "发送"}
@@ -2262,6 +2263,7 @@ function App() {
           <label>模型</label>
           <Select
             aria-label="新会话模型"
+            disabled={isAgy}
             value={model}
             onChange={setModel}
             options={[
