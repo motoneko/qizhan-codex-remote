@@ -12,6 +12,9 @@ try {
  await page.route('**/codex/api/rpc',r=>{const p=r.request().postDataJSON();return r.fulfill({json:{result:p.rpc.method==='bridge/projects'?{snapshot:'s',directories:[]}:p.rpc.method==='bridge/state'?{pending:[],queue:[]}:{data:[]}}})});
  await page.goto(base+'/codex/?provider=agy');
  await page.getByText('agy 遥控台',{exact:true}).waitFor();
+ // The shell title renders before the asynchronous device request completes.
+ // Keep both provider assertions, but await the actual positive device state.
+ await page.getByText('AGY WSL',{exact:true}).waitFor();
  assert((await page.locator('body').innerText()).includes('AGY WSL'));
  assert(!(await page.locator('body').innerText()).includes('CODEX ONLY'));
  await page.getByRole('button',{name:'连接新电脑',exact:true}).click();
