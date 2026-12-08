@@ -840,7 +840,8 @@ function App() {
                     {
                       ...page,
                       data: page.data?.map((t: Obj) =>
-                        t.id === p.threadId ? { ...t, status: p.status } : t,
+                        t.id === p.threadId ? { ...t, status: p.status,
+                          ...(typeof p.opened === "boolean" ? {opened: p.opened, openSource: p.openSource} : {}) } : t,
                       ),
                     },
                   ]),
@@ -849,7 +850,8 @@ function App() {
             if (p.threadId !== threadRef.current?.id) continue;
             eventVersion.current++;
             if (m.method === "thread/status/changed")
-              setThread((old) => (old ? { ...old, status: p.status } : old));
+              setThread((old) => (old ? { ...old, status: p.status,
+                ...(typeof p.opened === "boolean" ? {opened: p.opened, openSource: p.openSource} : {}) } : old));
             if (m.method === "thread/name/updated")
               setThread((old) =>
                 old ? { ...old, name: p.threadName ?? p.name } : old,

@@ -61,10 +61,10 @@ func (a *acpAdapter) sessionState(s *acpSession, external bool) {
 	if s.loaded {
 		state = "idle"
 	}
-	// Native presence establishes that a terminal is open, not whether its model
-	// is currently executing. Do not invent an idle/running state for that process.
+	// Only trust persisted execution state while a native terminal holds its
+	// presence lock. Missing/incompatible metadata must not fabricate idle.
 	if external {
-		state = "unknown"
+		state = agyRuntimeState(a.presenceDir, str(s.meta["id"]))
 	}
 	if s.busy {
 		state = "active"

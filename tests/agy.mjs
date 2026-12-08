@@ -4,7 +4,8 @@ const base=process.env.QIZHAN_TEST_URL||'http://127.0.0.1:8095';
 const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
 try {
  const context=await browser.newContext({serviceWorkers:'block'});await context.request.get(base+'/test/login');
- const page=await context.newPage();const modes=[];
+ const page=await context.newPage();const modes=[];let statusEvent=null;let eventCursor=0;
+ await page.route("**/codex/api/events?*",r=>r.fulfill({json:{cursor:++eventCursor,events:statusEvent?[{rpc:{method:"thread/status/changed",params:{threadId:"terminal",status:{type:statusEvent},opened:true,openSource:"terminal"}}}]:[]}}));
  await page.route('**/codex/api/devices',r=>r.fulfill({json:[
   {online:true,device:{id:'agy-test',name:'AGY WSL',info:{provider:'agy',ready:true,projects:['/tmp'],capabilities:['agy-acp']}}},
   {online:true,device:{id:'codex-test',name:'CODEX ONLY',info:{ready:true,projects:['/tmp']}}}
@@ -22,6 +23,12 @@ try {
  await page.getByRole('button',{name:/\/tmp\/agy-project/}).click();
  await page.getByRole('button',{name:/终端会话.*状态未上报.*已打开/}).waitFor();
  await page.getByRole('button',{name:/执行会话.*运行中.*已打开/}).waitFor();
+ statusEvent='idle';
+ await page.getByRole('button',{name:/终端会话.*空闲.*已打开/}).waitFor();
+ statusEvent='active';
+ await page.getByRole('button',{name:/终端会话.*运行中.*已打开/}).waitFor();
+ statusEvent='idle';
+ await page.getByRole('button',{name:/终端会话.*空闲.*已打开/}).waitFor();
  await page.getByRole('button',{name:'连接新电脑',exact:true}).click();
  await page.getByRole('heading',{name:'绑定 agy 设备'}).waitFor();
  console.log('PASS agy console label, isolated device list and dedicated setup');
