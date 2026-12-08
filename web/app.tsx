@@ -241,7 +241,7 @@ function App() {
     [newChat, setNewChat] = useState(false),
     [search, setSearch] = useState(""),
     [archived, setArchived] = useState(false),
-    [showLoaded, setShowLoaded] = useState(!isAgy),
+    [showLoaded, setShowLoaded] = useState(true),
     [directory, setDirectory] = useState(""),
     [loadingThreads, setLoadingThreads] = useState(false),
     [project, setProject] = useState(""),
@@ -1485,8 +1485,9 @@ function App() {
               </p>
               {showLoaded && (
                 <p className="muted">
-                  当前已打开指本连接程序可控制的会话；其他后台、其他 WSL
-                  发行版及 Windows 桌面需分别连接。
+                  {isAgy
+                    ? "包含本机 agy 终端打开的会话和连接程序已加载的会话。终端的已打开状态由本机占用标记判断；未上报运行状态时不会推断为空闲。"
+                    : "当前已打开指本连接程序可控制的会话；其他后台、其他 WSL 发行版及 Windows 桌面需分别连接。"}
                 </p>
               )}
               <div className="row">
@@ -1554,7 +1555,7 @@ function App() {
                                 "未命名会话"}
                               <small>
                                 {status(t.status)}
-                                {showLoaded ? " · 已打开" : ""}
+                                {showLoaded || t.opened ? " · 已打开" : ""}
                               </small>
                             </span>
                           </Button>

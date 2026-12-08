@@ -25,13 +25,15 @@ type projectDirectory struct {
 	Count int    `json:"count"`
 }
 type projectThread struct {
-	ID        string          `json:"id"`
-	Cwd       string          `json:"cwd"`
-	UpdatedAt int64           `json:"updatedAt"`
-	Name      string          `json:"name,omitempty"`
-	Preview   string          `json:"preview,omitempty"`
-	Status    json.RawMessage `json:"status"`
-	Ephemeral bool            `json:"ephemeral,omitempty"`
+	ID         string          `json:"id"`
+	Cwd        string          `json:"cwd"`
+	UpdatedAt  int64           `json:"updatedAt"`
+	Name       string          `json:"name,omitempty"`
+	Preview    string          `json:"preview,omitempty"`
+	Status     json.RawMessage `json:"status"`
+	Opened     bool            `json:"opened,omitempty"`
+	OpenSource string          `json:"openSource,omitempty"`
+	Ephemeral  bool            `json:"ephemeral,omitempty"`
 }
 
 func (a *Agent) projectDirectories(ctx context.Context, c *Client, p map[string]any, now time.Time) RPC {

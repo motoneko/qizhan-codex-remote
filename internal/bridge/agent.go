@@ -97,9 +97,9 @@ func (a *Agent) info() Info {
 	defer a.mu.Unlock()
 	caps := []string{"interactive-settings", "conversation-sync", "room-repository"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp", "room-repository"}
+		caps = []string{"agy-acp", "room-repository", "native-session-presence"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.1", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {

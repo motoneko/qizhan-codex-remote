@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,11 +27,12 @@ type acpApproval struct {
 	options []acpObj
 }
 type acpAdapter struct {
-	wire      *acpWire
-	client    *Client
-	mu        sync.Mutex
-	sessions  map[string]*acpSession
-	approvals map[string]acpApproval
+	presenceDir string
+	wire        *acpWire
+	client      *Client
+	mu          sync.Mutex
+	sessions    map[string]*acpSession
+	approvals   map[string]acpApproval
 }
 
 func obj(v any) acpObj {
@@ -57,6 +59,9 @@ func acpResult(r RPC) acpObj { var m acpObj; json.Unmarshal(r.Result, &m); retur
 func ConnectACP(ctx context.Context, binary string) (*Client, error) {
 	c := &Client{Events: make(chan RPC, 256)}
 	a := &acpAdapter{client: c, sessions: map[string]*acpSession{}, approvals: map[string]acpApproval{}}
+	if home, err := os.UserHomeDir(); err == nil {
+		a.presenceDir = filepath.Join(home, ".gemini", "antigravity-cli", "presence")
+	}
 	c.acp = a
 	w, e := startACP(binary, a.onEvent)
 	if e != nil {
@@ -79,6 +84,7 @@ func (a *acpAdapter) emit(method string, params any) {
 	}
 }
 func (a *acpAdapter) listing(ctx context.Context) (RPC, error) {
+	opened := agyOpenSessions(a.presenceDir)
 	all := []acpObj{}
 	cursor := ""
 	seen := map[string]bool{}
@@ -106,6 +112,7 @@ func (a *acpAdapter) listing(ctx context.Context) (RPC, error) {
 				a.sessions[id] = existing
 			}
 			existing.meta = meta
+			a.sessionState(existing, opened[id])
 			var snapshot acpObj
 			json.Unmarshal(Raw(meta), &snapshot)
 			all = append(all, snapshot)
@@ -147,6 +154,7 @@ func (a *acpAdapter) load(ctx context.Context, id string) (RPC, error) {
 		return r, e
 	}
 	s.loaded = true
+	a.sessionState(s, agySessionOpen(a.presenceDir, id))
 	s.settings = acpResult(r)
 	a.finish(s, "completed")
 	return RPC{Result: Raw(acpObj{"thread": s.meta, "model": obj(s.settings["models"])["currentModelId"]})}, nil
@@ -204,6 +212,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		meta := acpObj{"id": id, "cwd": p["cwd"], "name": "新 agy 会话", "updatedAt": time.Now().Unix(), "status": acpObj{"type": "idle"}}
 		a.mu.Lock()
 		a.sessions[id] = &acpSession{meta: meta, loaded: true, settings: m}
+		a.sessionState(a.sessions[id], false)
 		a.mu.Unlock()
 		return RPC{Result: Raw(acpObj{"thread": meta, "model": obj(m["models"])["currentModelId"]})}, nil
 	}
@@ -216,12 +225,21 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 			return r, e
 		}
 	}
+	if method == "thread/loaded/list" {
+		// Discover terminal-owned sessions even before this adapter has listed or
+		// resumed any history. Listing only records metadata; it does not load them.
+		r, err := a.listing(ctx)
+		if err != nil || r.Error != nil {
+			return r, err
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if method == "thread/loaded/list" {
 		ids := []string{}
 		for id, s := range a.sessions {
-			if s.loaded {
+			a.sessionState(s, agySessionOpen(a.presenceDir, id))
+			if s.loaded || s.meta["opened"] == true {
 				ids = append(ids, id)
 			}
 		}
@@ -246,6 +264,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 	}
 	switch method {
 	case "thread/read":
+		a.sessionState(s, agySessionOpen(a.presenceDir, id))
 		return RPC{Result: Raw(acpObj{"thread": s.meta, "model": obj(s.settings["models"])["currentModelId"]})}, nil
 	case "thread/turns/list":
 		rows := []acpObj{}
@@ -292,6 +311,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		s.turns = append(s.turns, t)
 		s.busy = true
 		s.meta["status"] = acpObj{"type": "active"}
+		a.emit("thread/status/changed", acpObj{"threadId": id, "status": s.meta["status"]})
 		a.emit("turn/started", acpObj{"threadId": id, "turn": t})
 		go a.prompt(id, text, turnID)
 		return RPC{Result: Raw(acpObj{"turn": t})}, nil
@@ -344,7 +364,8 @@ func (a *acpAdapter) prompt(id, text, turnID string) {
 	defer a.mu.Unlock()
 	s := a.sessions[id]
 	s.busy = false
-	s.meta["status"] = acpObj{"type": "idle"}
+	a.sessionState(s, agySessionOpen(a.presenceDir, id))
+	a.emit("thread/status/changed", acpObj{"threadId": id, "status": s.meta["status"]})
 	s.meta["updatedAt"] = time.Now().Unix()
 	status := "completed"
 	if e != nil || r.Error != nil {
