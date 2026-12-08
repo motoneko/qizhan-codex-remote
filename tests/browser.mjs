@@ -325,9 +325,8 @@ try {
   await asyncQuestion
     .getByRole("button", { name: "提交回答", exact: true })
     .click();
-  await asyncQuestion
-    .getByText("已回答 Codex 的提问", { exact: true })
-    .waitFor();
+  await asyncQuestion.waitFor({state:"detached"});
+  await page.locator(".turn-prompts").getByText("你希望采用哪种配色？",{exact:true}).waitFor();
   const answerRPC = interactionRequests.find(
     (r) =>
       r.method === "turn/steer" &&
@@ -361,10 +360,8 @@ try {
   await page.reload();
   await page.locator(".directory-toggle").first().click();
   await page.getByRole("button", { name: /协议集成测试/ }).click();
-  await page
-    .locator(".async-questions")
-    .getByText("已回答 Codex 的提问", { exact: true })
-    .waitFor();
+  await page.locator(".turn-prompts").getByText("你希望采用哪种配色？",{exact:true}).waitFor();
+  assert.equal(await page.locator(".async-questions").count(),0);
   assert.equal(
     await page.locator(".async-questions .question-form").count(),
     0,

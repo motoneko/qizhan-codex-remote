@@ -50,6 +50,14 @@ Codex 提问在对话正文显示选项和自定义回答，支持多题、选�
 
 这些交互需要连接程序 **0.4.0**。已绑定设备升级时只替换安装包内的 `qizhan-agent`（Windows 为 `.exe`），保留原 `agent.json`、日志和项目授权，再重新运行连接程序；不要删除配置或重新配对。只重启连接程序不会停止 Codex，但连接程序原有排队任务会按既有安全规则暂停，需在网页确认。macOS 终端/桌面的私密配置路径保持原样。旧连接程序保留阅读能力并显示升级提示。
 
+## 新会话默认免审批
+
+连接程序 0.5.3 起，网页“创建会话”、`/new` 和协作房间通过 `thread/start` 创建的新会话默认免审批：Codex 使用 `approvalPolicy=never`、`sandbox=danger-full-access`（`--yolo` 等效设置）；agy 通过官方 `agy acp --stdio --dangerously-skip-permissions` 运行。模型向用户提出的业务问题仍正常显示。
+
+agy 为新会话使用独立 ACP 进程，原有会话仍走普通 ACP 进程。新会话 ID 的私密记录保存在连接程序 journal 同目录的 `.unrestricted-sessions` 文件，重连、重启后继续按原策略加载。不要删掉这份记录；不修改原生 CLI 全局配置，也不重启终端中已有的任务。免审批会话能以电脑当前用户权限操作文件和网络；授权项目目录仍用于限制网页可选的项目和可访问的会话。
+
+已回答的异步问题只保留上方回答记录，底部不再保留“已回答”卡片；原始问题可在折叠过程里查看。命令审批完成或所属任务终止后清理对应待办，其他会话与轮次的审批不受影响。
+
 ## 设备与会话浏览
 
 首次打开优先选择在线且 Codex 就绪的设备；手动选择后保留选择。页面保留栖站全站导航，导航内容从已认证的 `/portal-api/navigation` 读取。
@@ -111,10 +119,10 @@ large CJK downloads, real browser revalidation and access after logout.
 
 ## agy / Antigravity 遥控台
 
-栖站 `/agy/` 进入 `/codex/?provider=agy`，共享已登录身份、七天控制授权和安全中转，设备与 Codex 分开显示。连接程序配置 `provider: "agy"` 后启动本机 `agy acp --stdio`；不开放本机端口，不复制 Google 凭据，不添加跳过权限参数。需先在本机安装并登录 agy。
+栖站 `/agy/` 进入 `/codex/?provider=agy`，共享已登录身份、七天控制授权和安全中转，设备与 Codex 分开显示。连接程序配置 `provider: "agy"` 后启动本机 `agy acp --stdio`；不开放本机端口，不复制 Google 凭据。网页新建的会话单独使用带 `--dangerously-skip-permissions` 的 ACP 进程，规则见上文。需先在本机安装并登录 agy。
 
 使用独立配置：`qizhan-agent pair --provider agy --config ~/.qizhan-agy/agent.json --projects '/允许的项目目录'`，配对码在终端提示时输入；启动 `qizhan-agent run --config ~/.qizhan-agy/agent.json`。可用 `--agy-binary /absolute/path/agy` 指定二进制。
 
 支持按目录查看近期保存会话、加载历史、新建会话、文本与原生斜杠指令、实时回复及工具过程、按轮折叠、任务排队、停止和单次权限批准/拒绝。使用 agy 原有本机模型设置；不把 Codex Fast、归档等不兼容操作伪装成可用。默认“当前已打开”同时包含本机 agy 终端会话和本连接程序已加载的 ACP 会话。0.5.1+ 从 `~/.gemini/antigravity-cli/presence/` 的有效操作系统占用锁发现终端会话，忽略退出后遗留文件，并继续按授权项目目录过滤。0.5.2+ 在有效占用锁存在时只读本机 `conversation_summaries.db` 的原生摘要执行状态（兼容 ACP 列表清空冗余状态列的行为），每 2 秒同步运行中/空闲及关闭变化，不读取正文或凭据。数据库缺失、版本不兼容或状态未知时仍显示“状态未上报”，不猜测空闲；已退出进程的遗留执行状态不会继续显示运行中。连接程序自身任务状态优先。CLI 已保存历史可恢复，但不宣称接管另一个终端中正在执行的进程。避免同时在两个客户端向同一个会话发送任务。
 
-`QIZHAN_TEST_AGY=/path/to/agy` 可启用 `TestACPReal`，仅创建临时测试会话并验证固定回复，不打印个人会话内容。
+`QIZHAN_TEST_AGY=/path/to/agy` 可启用 `TestACPReal`，仅创建临时测试会话，验证免审批写入测试文件和固定回复，不打印个人会话内容。

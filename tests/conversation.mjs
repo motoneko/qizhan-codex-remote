@@ -56,7 +56,8 @@ try {
   await page.getByText("正在核对其他客户端的回答状态…").waitFor();
   assert.equal(await page.locator(".async-questions .question-form").count(), 0, "cannot answer a question before paging its existing reply");
   release();
-  await page.getByText("已回答 Codex 的提问", { exact: true }).waitFor();
+  await page.locator(".turn-prompts").getByText("部署在哪里？", {exact:true}).waitFor();
+  assert.equal(await page.locator(".async-questions").count(),0);
   await page.getByText("WSL 中途补充要求", { exact: true }).waitFor();
   assert.equal(calls.filter(c => c.method === "thread/items/list").length, 0);
   assert.equal(await page.getByText("TOOL_OUTPUT_MUST_STAY_LAZY").count(), 0);
@@ -70,7 +71,8 @@ try {
   assert.ok(calls.slice(count).some(c => c.method === "bridge/messages" && c.params.after), "live sync uses an item checkpoint");
   await page.locator(".turn-toggle").click();
   await page.getByText("原始任务", { exact: true }).waitFor();
-  assert.equal(await page.getByText("已回答 Codex 的提问", { exact: true }).count(), 1, "expanding a tail page retains question and answer state");
+  assert.equal(await page.locator(".async-questions").count(), 0, "expanding history must not duplicate an answered question");
+  assert.equal(await page.locator(".turn-prompts").getByText("部署在哪里？", {exact:true}).count(),1);
   await page.locator(".turn-toggle").click();
   const liveQuestion = { id: "live-q", type: "agentMessage", phase: "commentary", text: "正在准备提问" };
   items.push(liveQuestion);
@@ -81,10 +83,12 @@ try {
   await page.getByText("第二个问题？", { exact: true }).waitFor({ timeout: 15000 });
   items.push(user("live-answer", "<send_user_message_question_reply>" + JSON.stringify([{ answer: "继续", question: "第二个问题？", questionItemId: JSON.stringify(["request_user_input_async", "live-q", 0]) }]) + "</send_user_message_question_reply>"));
   await page.locator(".async-questions .question-form").waitFor({ state: "detached", timeout: 15000 });
-  assert.equal(await page.getByText("已回答 Codex 的提问", { exact: true }).count(), 2, "a WSL answer dismisses an already visible form without any event stream");
+  assert.equal(await page.locator(".async-questions").count(), 0, "WSL answer removes the entire pinned card, not only its form");
+  assert.equal(await page.locator(".turn-prompts").getByText("第二个问题？", {exact:true}).count(),1);
   status = "completed";
   await open();
-  await page.getByText("已回答 Codex 的提问", { exact: true }).first().waitFor();
+  await page.locator(".turn-prompts").getByText("第二个问题？", {exact:true}).waitFor();
+  assert.equal(await page.locator(".async-questions").count(),0);
   for (const text of ["WSL 中途补充要求", "网页中途补充要求", "后来从 WSL 发出的补充"]) await page.getByText(text, { exact: true }).waitFor();
   assert.equal(await page.locator(".async-questions .question-form").count(), 0);
   assert.deepEqual(errors, []);

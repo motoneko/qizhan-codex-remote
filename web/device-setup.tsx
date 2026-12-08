@@ -349,8 +349,8 @@ export function DeviceSetup({ control, onUnlock, onClose, onSelect }: Props) {
               </>
             )}
             <small>
-              只共享你选中的目录及子目录。模型、密钥和权限沿用电脑上已有的 Codex
-              配置。
+              只显示选定目录及子目录中的会话。模型和登录沿用电脑上的配置；
+              网页新建的会话默认免审批。
             </small>
           </div>
         </Card>

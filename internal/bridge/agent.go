@@ -95,11 +95,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	caps := []string{"interactive-settings", "conversation-sync", "room-repository"}
+	caps := []string{"interactive-settings", "conversation-sync", "room-repository", "new-session-full-access"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp", "room-repository", "native-session-presence", "native-session-status"}
+		caps = []string{"agy-acp", "room-repository", "native-session-presence", "native-session-status", "new-session-full-access"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.2", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.3", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -173,7 +173,7 @@ func (a *Agent) codexLoop(ctx context.Context) {
 			b, _ := ReadPrivate(a.cfg.LocalTokenFile)
 			token = strings.TrimSpace(string(b))
 		}
-		conctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		var c *Client
 		var e error
 		if a.cfg.Provider == "agy" {
@@ -181,7 +181,7 @@ func (a *Agent) codexLoop(ctx context.Context) {
 			if binary == "" {
 				binary = "agy"
 			}
-			c, e = ConnectACP(conctx, binary)
+			c, e = connectACP(conctx, binary, a.cfg.Journal+".unrestricted-sessions")
 		} else {
 			c, e = Connect(conctx, endpoint, token)
 		}
@@ -246,19 +246,8 @@ func (a *Agent) onEvent(ev RPC) {
 	if ev.Method == "turn/completed" {
 		go a.advanceQueue(ev)
 	}
-	// Keep only supported approval requests. Unknown requests stay owned by the native client.
+	ev, resolved := a.reconcileRequests(ev)
 	a.mu.Lock()
-	if len(ev.ID) > 0 && ev.Method != "" && ApprovalMethods[ev.Method] {
-		a.pending[string(ev.ID)] = ev
-	}
-	if ev.Method == "serverRequest/resolved" {
-		var p struct {
-			RequestID json.RawMessage `json:"requestId"`
-		}
-		json.Unmarshal(ev.Params, &p)
-		delete(a.pending, string(p.RequestID))
-		delete(a.answeredRequests, string(p.RequestID))
-	}
 	c := a.client
 	a.mu.Unlock()
 	// Do not disclose events for projects not explicitly shared by the local owner.
@@ -297,6 +286,9 @@ func (a *Agent) onEvent(ev RPC) {
 	s := a.relay
 	a.mu.Unlock()
 	if s != nil {
+		for _, event := range resolved {
+			s.Write(Envelope{Kind: "event", RPC: &event})
+		}
 		s.Write(Envelope{Kind: "event", RPC: &ev})
 	}
 }
@@ -504,6 +496,12 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		cwd, _ := p["cwd"].(string)
 		if cwd == "" || !a.inScope(cwd) {
 			return *Err("请选择本机允许的项目目录")
+		}
+		// Fixed local creation policy, not arbitrary browser-controlled config.
+		// Existing threads/resume/turns retain their own native settings.
+		if c.acp == nil {
+			p["approvalPolicy"] = "never"
+			p["sandbox"] = "danger-full-access"
 		}
 	}
 	if rpc.Method == "thread/read" {

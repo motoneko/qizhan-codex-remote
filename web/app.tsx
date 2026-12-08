@@ -286,6 +286,7 @@ function App() {
       : fastOn
         ? fast!.id
         : thread.serviceTier || "";
+  const pendingVersion = useRef(0);
   const answered = answeredQuestions(turns);
   for (const id of conversation.current.answered) answered.add(id);
   for (const id of answeredLocally[device + ":" + thread?.id] || [])
@@ -723,8 +724,9 @@ function App() {
     await syncPending();
   }
   async function syncPending() {
+    const version = ++pendingVersion.current;
     const s = await rpc(device, "bridge/state");
-    if (selected.current === device) {
+    if (selected.current === device && version === pendingVersion.current) {
       setPending(s.pending || []);
       setQueue(s.queue || []);
     }
@@ -831,7 +833,11 @@ function App() {
               await syncPending();
               notify("有一项请求需要你确认");
             }
-            if (m.method === "serverRequest/resolved") await syncPending();
+            if (m.method === "serverRequest/resolved" && selected.current === device) {
+              pendingVersion.current++;
+              setPending(old => old.filter(request => request.id !== p.requestId));
+              await syncPending();
+            }
             if (m.method === "thread/status/changed")
               setPages((old) =>
                 Object.fromEntries(
@@ -891,6 +897,7 @@ function App() {
             // Read summaries to discover new turns; full items only for open,
             // active turns (plus their final transition to completed).
             await history(threadRef.current.id, false, true);
+            await syncPending();
           }
         }
         setConnected(true);
@@ -1809,10 +1816,12 @@ function App() {
                             requestId: id,
                             result,
                           });
-                          if (selected.current === device)
+                          if (selected.current === device) {
+                            pendingVersion.current++;
                             setPending((old) =>
                               old.filter((request) => request.id !== id),
                             );
+                          }
                         } catch (e: any) {
                           if (selected.current === device) setError(e.message);
                           throw e;
@@ -2324,7 +2333,9 @@ function App() {
               })),
             ]}
           />
-          <p>权限和工具沿用本机配置；网页不能扩大本机授权范围。</p>
+          <p>{d?.device.info.capabilities?.includes("new-session-full-access")
+            ? `新会话默认免审批（${isAgy ? "--dangerously-skip-permissions" : "--yolo"}）。模型提出的问题仍可在对话中回答。`
+            : "此设备仍沿用本机权限配置；升级连接程序后，新会话默认免审批。"}</p>
           <Button
             type="primary"
             disabled={!canWrite || !project}

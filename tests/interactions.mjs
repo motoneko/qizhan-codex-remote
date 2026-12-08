@@ -201,3 +201,13 @@ test("Fast alias compatibility and unknown model are explicit", () => {
     /模型/,
   );
 });
+
+test("answered async questions leave the pinned answer and progress areas, preserving their history", () => {
+ const q={id:"q",type:"agentMessage",phase:"commentary",text:"Choose a target",questions:[{title:"Where?"}]};
+ const final={id:"f",type:"agentMessage",phase:"final_answer",text:"Delivered"};
+ const turn={status:"inProgress",items:[q]};
+ assert.deepEqual(turnMessages(turn).answers,[q]);
+ const done=turnMessages(turn,new Set(["q"]));
+ assert.deepEqual(done.answers,[]);assert.equal(done.latest,undefined);assert.deepEqual(done.process,[q]);
+ assert.deepEqual(turnMessages({...turn,items:[q,final]},new Set(["q"])).answers,[final]);
+});
