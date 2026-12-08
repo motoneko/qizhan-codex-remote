@@ -87,7 +87,7 @@ func connectACP(ctx context.Context, binary, policyFile string) (*Client, error)
 	}
 	a.bypassWire = bypass
 	for _, transport := range []*acpWire{w, bypass} {
-		r, err := transport.call(ctx, "initialize", acpObj{"protocolVersion": 1, "clientCapabilities": acpObj{}, "clientInfo": acpObj{"name": "qizhan-agy", "version": "0.5.3"}})
+		r, err := transport.call(ctx, "initialize", acpObj{"protocolVersion": 1, "clientCapabilities": acpObj{}, "clientInfo": acpObj{"name": "qizhan-agy", "version": "0.5.4"}})
 		if err != nil || r.Error != nil {
 			a.close()
 			return nil, errors.New("agy ACP handshake failed")

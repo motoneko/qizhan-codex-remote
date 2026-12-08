@@ -91,8 +91,8 @@ func Fail(w http.ResponseWriter, status int, msg string) {
 }
 func Err(msg string) *RPC { return &RPC{Error: &RPCError{-32000, msg}} }
 
-var ReadMethods = map[string]bool{"bridge/repo/read": true, "bridge/workspace/read": true, "bridge/state": true, "bridge/questions": true, "bridge/messages": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
-var WriteMethods = map[string]bool{"bridge/repo/write": true, "bridge/workspace/prepare": true, "bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
+var ReadMethods = map[string]bool{"bridge/repo/read": true, "bridge/workspace/read": true, "bridge/workspace/status": true, "bridge/state": true, "bridge/questions": true, "bridge/messages": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
+var WriteMethods = map[string]bool{"bridge/repo/write": true, "bridge/workspace/prepare": true, "bridge/workspace/start": true, "bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
 
 func Allowed(method string) bool { return ReadMethods[method] || WriteMethods[method] }
 func ValidateRPC(r RPC) error {
@@ -125,13 +125,16 @@ func ValidateRPC(r RPC) error {
 			return errors.New("thread and turn required")
 		}
 	}
+	var repositoryAction string
+	json.Unmarshal(p["action"], &repositoryAction)
+	codeComment := strings.HasPrefix(r.Method, "bridge/repo/") && repositoryAction == "review-comment"
 	if strings.HasPrefix(r.Method, "bridge/repo/") || strings.HasPrefix(r.Method, "bridge/workspace/") {
-		allowed := map[string]bool{"cwd": true, "provider": true, "owner": true, "repo": true, "action": true, "number": true, "sha": true, "branch": true, "base": true, "title": true, "body": true, "issue": true, "marker": true, "runId": true, "role": true}
+		allowed := map[string]bool{"cwd": true, "provider": true, "owner": true, "repo": true, "action": true, "number": true, "sha": true, "branch": true, "base": true, "title": true, "body": true, "issue": true, "marker": true, "runId": true, "role": true, "operationId": r.Method == "bridge/workspace/status", "path": codeComment, "line": codeComment}
 		for key, raw := range p {
 			if !allowed[key] {
 				return errors.New("unsupported repository parameter")
 			}
-			if key == "number" {
+			if key == "number" || key == "line" {
 				var number int
 				if json.Unmarshal(raw, &number) != nil || number < 1 {
 					return errors.New("invalid resource number")
@@ -150,6 +153,9 @@ func ValidateRPC(r RPC) error {
 	// Never accept browser-controlled configuration or permission overrides.
 	for _, k := range []string{"config", "baseInstructions", "developerInstructions", "approvalPolicy", "approvalsReviewer", "sandbox", "sandboxPolicy", "permissions", "dynamicTools", "path", "toolOutput"} {
 		if _, ok := p[k]; ok {
+			if k == "path" && codeComment {
+				continue
+			}
 			return errors.New("configuration changes are local-only")
 		}
 	}

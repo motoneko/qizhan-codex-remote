@@ -126,3 +126,9 @@ large CJK downloads, real browser revalidation and access after logout.
 支持按目录查看近期保存会话、加载历史、新建会话、文本与原生斜杠指令、实时回复及工具过程、按轮折叠、任务排队、停止和单次权限批准/拒绝。使用 agy 原有本机模型设置；不把 Codex Fast、归档等不兼容操作伪装成可用。默认“当前已打开”同时包含本机 agy 终端会话和本连接程序已加载的 ACP 会话。0.5.1+ 从 `~/.gemini/antigravity-cli/presence/` 的有效操作系统占用锁发现终端会话，忽略退出后遗留文件，并继续按授权项目目录过滤。0.5.2+ 在有效占用锁存在时只读本机 `conversation_summaries.db` 的原生摘要执行状态（兼容 ACP 列表清空冗余状态列的行为），每 2 秒同步运行中/空闲及关闭变化，不读取正文或凭据。数据库缺失、版本不兼容或状态未知时仍显示“状态未上报”，不猜测空闲；已退出进程的遗留执行状态不会继续显示运行中。连接程序自身任务状态优先。CLI 已保存历史可恢复，但不宣称接管另一个终端中正在执行的进程。避免同时在两个客户端向同一个会话发送任务。
 
 `QIZHAN_TEST_AGY=/path/to/agy` 可启用 `TestACPReal`，仅创建临时测试会话，验证免审批写入测试文件和固定回复，不打印个人会话内容。
+
+### Collaboration workspace and code-review operations
+
+Agent 0.5.4 advertises `async-review-workspaces` and `inline-review-comments`. `bridge/workspace/start` accepts a durable background allocation; `bridge/workspace/status` returns queued/preparing/ready/failed/interrupted without holding the normal RPC mutex. Checkout is bounded to ten minutes, allocations are serialized locally, and only two can be active/queued. Restarted incomplete operations are not replayed; use a new isolated directory for an explicit retry. Only allocation metadata is persisted.
+
+The typed `review-comment` repository operation requires write authorization and local Git credentials. It checks the PR head, validates a relative path and a diff-side line, reads the quoted code directly from the locked Git object, and posts an anchored comment. The API contracts are documented by [GitHub](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) and [GitCode](https://docs.gitcode.com/docs/apis/post-api-v-5-repos-owner-repo-pulls-number-comments/). `review-comments` reads the corresponding inline comments for marker-based reconciliation; ordinary discussion comments remain a separate operation for older clients.
