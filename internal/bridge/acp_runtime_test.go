@@ -194,3 +194,21 @@ func TestAGYLazyPageRefreshesNativeRuntime(t *testing.T) {
 		t.Fatal("stale directory state", rows)
 	}
 }
+
+func TestAGYRefusesPromptWhileExternalTerminalBusyOrUnknown(t *testing.T) {
+	dir, db := runtimeFixture(t)
+	holdPresence(t, filepath.Join(dir, presenceSession+".lock"))
+	a := testACPAdapter()
+	a.presenceDir = dir
+	a.sessions[presenceSession] = &acpSession{meta: acpObj{"id": presenceSession, "cwd": dir}, loaded: true}
+	for _, status := range []string{"CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING", "", "FUTURE_STATE"} {
+		writeRuntime(t, db, status, 0, 0)
+		r, err := a.call(context.Background(), "turn/start", acpObj{"threadId": presenceSession, "input": []acpObj{{"type": "text", "text": "must not reach native prompt"}}})
+		if err != nil || r.Error == nil {
+			t.Fatal("external task collision was not refused", status)
+		}
+		if len(a.client.Events) != 0 || a.sessions[presenceSession].busy || len(a.sessions[presenceSession].turns) != 0 {
+			t.Fatal("rejected prompt changed conversation")
+		}
+	}
+}

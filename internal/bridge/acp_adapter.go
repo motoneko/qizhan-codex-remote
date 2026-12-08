@@ -297,6 +297,15 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		if s.busy {
 			return *Err("agy 正在执行，请等待或停止当前任务"), nil
 		}
+		if agySessionOpen(a.presenceDir, id) {
+			state := agyRuntimeState(a.presenceDir, id)
+			if state == "active" {
+				return *Err("原生 agy 终端正在执行此会话，请等待结束后再发送"), nil
+			}
+			if state != "idle" {
+				return *Err("无法确认原生 agy 会话是否空闲，未发送任务，请在终端确认后重试"), nil
+			}
+		}
 		text := ""
 		for _, part := range objs(p["input"]) {
 			if part["type"] != "text" {
