@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func agyProbeLock(f *os.File) (bool, func(), error) {
+func agyTryPresenceLock(f *os.File, exclusive bool) (bool, func(), error) {
 	return false, nil, errors.New("native agy presence is unsupported on this platform")
 }

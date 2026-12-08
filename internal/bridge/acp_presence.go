@@ -80,3 +80,6 @@ func (a *acpAdapter) sessionState(s *acpSession, external bool) {
 	}
 	s.meta["openSource"] = source
 }
+
+// Shared probes coexist; only a native exclusive owner reports open.
+func agyProbeLock(f *os.File) (bool, func(), error) { return agyTryPresenceLock(f, false) }

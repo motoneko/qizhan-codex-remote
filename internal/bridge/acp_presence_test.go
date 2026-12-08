@@ -26,7 +26,7 @@ func TestAGYPresenceLockChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	held, release, err := agyProbeLock(f)
+	held, release, err := agyTryPresenceLock(f, true)
 	if err != nil || held || release == nil {
 		t.Fatal("could not hold fixture lock", err)
 	}
@@ -90,6 +90,22 @@ func TestAGYPresenceRequiresLiveOSLock(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, presenceSession+".lock"), filepath.Join(dir, linkedID+".lock")); err == nil && agyOpenSessions(dir)[linkedID] {
 		t.Fatal("symlink followed")
 	}
+	// Two readers checking the same stale file must not report one another as
+	// a native terminal owner, even while their probe locks overlap.
+	probe, err := os.Open(filepath.Join(dir, stalePresenceSession+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release, err := agyProbeLock(probe)
+	if err != nil || held || release == nil {
+		probe.Close()
+		t.Fatal("shared probe", err)
+	}
+	if agyOpenSessions(dir)[stalePresenceSession] {
+		t.Fatal("concurrent probe reported as terminal")
+	}
+	release()
+	probe.Close()
 	before, _ := os.ReadDir(dir)
 	opened := agyOpenSessions(dir)
 	if !opened[presenceSession] || opened[stalePresenceSession] || opened["not-a-session"] {
