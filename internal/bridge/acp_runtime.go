@@ -151,7 +151,7 @@ func (a *acpAdapter) watchRuntime() {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-a.wire.done:
+		case <-a.client.Done:
 			return
 		case <-ticker.C:
 			a.refreshRuntime()

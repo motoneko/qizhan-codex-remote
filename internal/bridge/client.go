@@ -62,7 +62,7 @@ func Connect(ctx context.Context, endpoint, token string) (*Client, error) {
 }
 func (c *Client) Close() {
 	if c.acp != nil {
-		c.acp.wire.close()
+		c.acp.close()
 		return
 	}
 	c.socket.C.Close()

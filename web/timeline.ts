@@ -187,7 +187,7 @@ export function turnPreview(turn: Obj): string {
 // Display conversation messages independently of the lazy execution trace.
 // Older clients omit phase: only their final message in a finished turn is
 // treated as the answer; a live unphased delta remains progress, not a result.
-export function turnMessages(turn: Obj) {
+export function turnMessages(turn: Obj, resolvedQuestions = new Set<string>()) {
   const items: Obj[] = turn.items || [];
   const users = items.filter((item) => item.type === "userMessage");
   let answers = items.filter(
@@ -197,13 +197,13 @@ export function turnMessages(turn: Obj) {
     const last = [...items]
       .reverse()
       .find((item) => item.type === "agentMessage");
-    if (last && !last.phase) answers = [last];
+    if (last && !last.phase && !resolvedQuestions.has(last.id)) answers = [last];
   }
   const visibleIDs = new Set(answers.map((item) => item.id));
   answers = items.filter(
     (item) =>
       visibleIDs.has(item.id) ||
-      (item.type === "agentMessage" && item.questions?.length),
+      (item.type === "agentMessage" && item.questions?.length && !resolvedQuestions.has(item.id)),
   );
   const answerIDs = new Set(answers.map((item) => item.id));
   const process = items.filter(
@@ -211,6 +211,6 @@ export function turnMessages(turn: Obj) {
   );
   const latest = [...process]
     .reverse()
-    .find((item) => item.type === "agentMessage");
+    .find((item) => item.type === "agentMessage" && !resolvedQuestions.has(item.id));
   return { users, answers, process, latest };
 }

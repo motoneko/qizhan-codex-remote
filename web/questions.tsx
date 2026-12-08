@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from "react";
 import { Button } from "animal-island-ui";
 import type { Obj } from "./api";
-import { questionId } from "./interactions";
+import { questionAnswered } from "./interactions";
 
 export function QuestionForm({
   questions,
@@ -118,15 +118,11 @@ export const QuestionActions = createContext<{
 export function AsyncQuestions({ item }: { item: Obj }) {
   const actions = useContext(QuestionActions);
   if (!Array.isArray(item.questions) || !item.questions.length) return null;
-  const done =
-    actions.answered.has(item.id) ||
-    item.questions.every((_: Obj, i: number) =>
-      actions.answered.has(questionId(item.id, i)),
-    );
+  if (questionAnswered(item, actions.answered)) return null;
   return (
     <section className="async-questions" aria-label="Codex 提问">
-      <strong>{done ? "已回答 Codex 的提问" : "Codex 想听听你的意见"}</strong>
-      {done ? null : actions.checking ? (
+      <strong>Codex 想听听你的意见</strong>
+      {actions.checking ? (
         <p role="status">正在核对其他客户端的回答状态…</p>
       ) : (
         <QuestionForm

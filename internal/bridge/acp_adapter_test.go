@@ -84,15 +84,19 @@ func TestACPReal(t *testing.T) {
 		}
 		return acpResult(r)
 	}
-	created := call("thread/start", acpObj{"cwd": t.TempDir()})
+	directory := t.TempDir()
+	created := call("thread/start", acpObj{"cwd": directory})
 	id := str(obj(created["thread"])["id"])
 	if id == "" {
 		t.Fatal("no session")
 	}
-	call("turn/start", acpObj{"threadId": id, "input": []acpObj{{"type": "text", "text": "Reply exactly QIZHAN_AGY_OK. Do not use tools."}}})
+	call("turn/start", acpObj{"threadId": id, "input": []acpObj{{"type": "text", "text": "Use your command tool to run printf QIZHAN_AGY_OK > permission-probe.txt in the current directory. Then reply exactly QIZHAN_AGY_OK. This is an authorized disposable test directory."}}})
 	for {
 		select {
 		case ev := <-c.Events:
+			if ApprovalMethods[ev.Method] {
+				t.Fatal("new session requested tool approval")
+			}
 			if ev.Method == "turn/completed" {
 				var p acpObj
 				json.Unmarshal(ev.Params, &p)
@@ -109,6 +113,10 @@ func TestACPReal(t *testing.T) {
 				}
 				if !found {
 					t.Fatal("missing expected answer")
+				}
+				data, err := os.ReadFile(filepath.Join(directory, "permission-probe.txt"))
+				if err != nil || string(data) != "QIZHAN_AGY_OK" {
+					t.Fatal("native permissionless command did not write test file")
 				}
 				return
 			}
@@ -134,6 +142,15 @@ func TestACPApprovalNeverGrantsPersistentPermission(t *testing.T) {
 		}
 		if e := a.respond(Raw(91), Raw(acpObj{"decision": "accept"})); e != nil {
 			t.Fatal(e)
+		}
+		resolved := <-a.client.Events
+		if resolved.Method != "serverRequest/resolved" {
+			t.Fatal("answered ACP approval remained visible")
+		}
+		var scope acpObj
+		json.Unmarshal(resolved.Params, &scope)
+		if scope["threadId"] != "s" || scope["requestId"] != float64(91) {
+			t.Fatal(scope)
 		}
 		var r RPC
 		if e := json.Unmarshal(buf.Bytes(), &r); e != nil {

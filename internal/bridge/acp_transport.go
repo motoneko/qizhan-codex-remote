@@ -1,7 +1,8 @@
 package bridge
 
 // ACP runs as an unprivileged child over private stdio. No TCP listener,
-// credentials, permission bypass flags, or transcript logging are introduced.
+// credentials or transcript logging are introduced. New sessions use a separate
+// process with the native permission bypass flag; existing sessions do not.
 import (
 	"bufio"
 	"context"
@@ -20,13 +21,13 @@ type acpWire struct {
 	pending map[string]chan RPC
 	next    atomic.Uint64
 	done    chan struct{}
-	notify  func(RPC)
+	notify  func(*acpWire, RPC)
 	writeMu sync.Mutex
 	once    sync.Once
 }
 
-func startACP(binary string, notify func(RPC)) (*acpWire, error) {
-	cmd := exec.Command(binary, "acp", "--stdio")
+func startACP(binary string, notify func(*acpWire, RPC), flags ...string) (*acpWire, error) {
+	cmd := exec.Command(binary, append([]string{"acp", "--stdio"}, flags...)...)
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return nil, e
@@ -52,7 +53,7 @@ func startACP(binary string, notify func(RPC)) (*acpWire, error) {
 				return
 			}
 			if r.Method != "" {
-				w.notify(r)
+				w.notify(w, r)
 				continue
 			}
 			w.mu.Lock()

@@ -8,7 +8,7 @@ TOTP 按 RFC 6238 使用 30 秒时间片、SHA-1、6 位数字，容许相邻时
 
 配对码 256 位随机、五分钟、单次有效。设备令牌仅哈希保存在 relay；撤销关闭已有连接并拒绝重连。电脑端私密配置在 Linux / macOS 使用 0600，在 Windows 使用 DPAPI CurrentUser。Windows / macOS desktop backend 仅监听 127.0.0.1，使用随机 capability token，命令行仅包含其 SHA-256 摘要。
 
-协议不是任意 JSON-RPC 代理：只允许会话和任务操作，拒绝 config、sandbox、permission overrides 和本地图片路径。项目路径解析符号链接后判断归属；实际命令权限仍由 Codex 本机配置决定。项目范围不是额外的操作系统沙箱，模型的文件和网络权限仍以本机 Codex 为准。
+协议不是任意 JSON-RPC 代理：只允许会话和任务操作，拒绝 config、sandbox、permission overrides 和本地图片路径。项目路径解析符号链接后判断归属；连接程序在授权目录通过 `thread/start` 新建会话时注入固定的免审批策略（Codex 的 `approvalPolicy=never` / `sandbox=danger-full-access`，agy 的独立 ACP 进程使用 `--dangerously-skip-permissions`）。这不接受任意网页配置，也不改写既有会话权限。项目范围不是额外的操作系统沙箱；新会话以本机用户的文件和网络权限执行。
 
 远程写入经设备级短租约串行化，避免多个网页抢写。该租约不锁住原生桌面；任务 ID、Codex 的执行状态和过期审批通知是最终依据。命令 UUID 在电脑落盘后才发送给 Codex；重启后结果不确定的已提交命令禁止自动重试。这个保障用于本项目指令，不宣称替任意原生客户端提供全局 exactly-once。
 

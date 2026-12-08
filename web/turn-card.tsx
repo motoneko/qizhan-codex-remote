@@ -1,7 +1,9 @@
-import React, { useId } from "react";
+import React, { useId, useContext } from "react";
 import { Button } from "animal-island-ui";
 import { ArrowDownIcon } from "naive-icons";
 import type { Obj } from "./api";
+import { QuestionActions } from "./questions";
+import { questionAnswered } from "./interactions";
 import { Item, Diff, Plan } from "./message-item";
 import { duration, status, turnMessages } from "./timeline";
 export function TurnCard({
@@ -24,7 +26,9 @@ export function TurnCard({
   onQuestions?: () => void;
 }) {
   const id = useId();
-  const { users, answers, process, latest } = turnMessages(turn);
+  const { answered } = useContext(QuestionActions);
+  const resolvedQuestions = new Set<string>((turn.items || []).filter((item: Obj) => questionAnswered(item, answered)).map((item: Obj) => item.id));
+  const { users, answers, process, latest } = turnMessages(turn, resolvedQuestions);
   const running = turn.status === "inProgress";
   const calls = process.filter(
     (item) =>

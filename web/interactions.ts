@@ -88,6 +88,10 @@ const start = "<send_user_message_question_reply>";
 const end = "</send_user_message_question_reply>";
 export const questionId = (item: string, index: number) =>
   JSON.stringify(["request_user_input_async", item, index]);
+export function questionAnswered(item: Obj, answered: Set<string>): boolean {
+  return Array.isArray(item.questions) && item.questions.length > 0 &&
+    (answered.has(item.id) || item.questions.every((_: Obj, i: number) => answered.has(questionId(item.id, i))));
+}
 export function questionReply(
   item: Obj,
   answers: Record<string, string>,

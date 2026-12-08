@@ -23,16 +23,22 @@ type acpSession struct {
 	settings              acpObj
 }
 type acpApproval struct {
-	id      json.RawMessage
-	options []acpObj
+	wire             *acpWire
+	nativeID         json.RawMessage
+	id               json.RawMessage
+	options          []acpObj
+	threadID, turnID string
 }
 type acpAdapter struct {
-	presenceDir string
-	wire        *acpWire
-	client      *Client
-	mu          sync.Mutex
-	sessions    map[string]*acpSession
-	approvals   map[string]acpApproval
+	presenceDir  string
+	wire         *acpWire
+	bypassWire   *acpWire
+	policyFile   string
+	unrestricted map[string]bool
+	client       *Client
+	mu           sync.Mutex
+	sessions     map[string]*acpSession
+	approvals    map[string]acpApproval
 }
 
 func obj(v any) acpObj {
@@ -57,31 +63,68 @@ func objs(v any) []acpObj {
 }
 func acpResult(r RPC) acpObj { var m acpObj; json.Unmarshal(r.Result, &m); return m }
 func ConnectACP(ctx context.Context, binary string) (*Client, error) {
-	c := &Client{Events: make(chan RPC, 256)}
-	a := &acpAdapter{client: c, sessions: map[string]*acpSession{}, approvals: map[string]acpApproval{}}
+	return connectACP(ctx, binary, "")
+}
+func connectACP(ctx context.Context, binary, policyFile string) (*Client, error) {
+	c := &Client{Events: make(chan RPC, 256), Done: make(chan struct{})}
+	a := &acpAdapter{client: c, sessions: map[string]*acpSession{}, approvals: map[string]acpApproval{}, policyFile: policyFile}
+	if err := a.readSessionPolicy(); err != nil {
+		return nil, err
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		a.presenceDir = filepath.Join(home, ".gemini", "antigravity-cli", "presence")
 	}
 	c.acp = a
-	w, e := startACP(binary, a.onEvent)
-	if e != nil {
-		return nil, e
+	w, err := startACP(binary, a.onWireEvent)
+	if err != nil {
+		return nil, err
 	}
 	a.wire = w
-	c.Done = w.done
-	r, e := w.call(ctx, "initialize", acpObj{"protocolVersion": 1, "clientCapabilities": acpObj{}, "clientInfo": acpObj{"name": "qizhan-agy", "version": "0.1.0"}})
-	if e != nil || r.Error != nil {
+	bypass, err := startACP(binary, a.onWireEvent, "--dangerously-skip-permissions")
+	if err != nil {
 		w.close()
-		return nil, errors.New("agy ACP handshake failed")
+		return nil, err
 	}
+	a.bypassWire = bypass
+	for _, transport := range []*acpWire{w, bypass} {
+		r, err := transport.call(ctx, "initialize", acpObj{"protocolVersion": 1, "clientCapabilities": acpObj{}, "clientInfo": acpObj{"name": "qizhan-agy", "version": "0.5.3"}})
+		if err != nil || r.Error != nil {
+			a.close()
+			return nil, errors.New("agy ACP handshake failed")
+		}
+	}
+	go func() {
+		select {
+		case <-w.done:
+		case <-bypass.done:
+		}
+		a.close()
+		close(c.Done)
+	}()
 	go a.watchRuntime()
 	return c, nil
+}
+func (a *acpAdapter) close() {
+	if a.wire != nil {
+		a.wire.close()
+	}
+	if a.bypassWire != nil {
+		a.bypassWire.close()
+	}
+}
+
+// Caller holds a.mu. Only sessions created here use the bypass process.
+func (a *acpAdapter) sessionWire(id string) *acpWire {
+	if a.unrestricted[id] {
+		return a.bypassWire
+	}
+	return a.wire
 }
 func (a *acpAdapter) emit(method string, params any) {
 	select {
 	case a.client.Events <- RPC{Method: method, Params: Raw(params)}:
 	default:
-		a.wire.close()
+		a.close()
 	}
 }
 func (a *acpAdapter) listing(ctx context.Context) (RPC, error) {
@@ -146,8 +189,9 @@ func (a *acpAdapter) load(ctx context.Context, id string) (RPC, error) {
 	s.loading = true
 	s.turns = nil
 	cwd := s.meta["cwd"]
+	wire := a.sessionWire(id)
 	a.mu.Unlock()
-	r, e := a.wire.call(ctx, "session/load", acpObj{"sessionId": id, "cwd": cwd, "mcpServers": []any{}})
+	r, e := wire.call(ctx, "session/load", acpObj{"sessionId": id, "cwd": cwd, "mcpServers": []any{}})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s.loading = false
@@ -201,7 +245,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		return r, nil
 	}
 	if method == "thread/start" {
-		r, e := a.wire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
+		r, e := a.bypassWire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
 		if e != nil || r.Error != nil {
 			return r, e
 		}
@@ -212,6 +256,10 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		}
 		meta := acpObj{"id": id, "cwd": p["cwd"], "name": "新 agy 会话", "updatedAt": time.Now().Unix(), "status": acpObj{"type": "idle"}}
 		a.mu.Lock()
+		if err := a.rememberUnrestricted(id); err != nil {
+			a.mu.Unlock()
+			return *Err("会话已创建，但免审批策略保存失败；未执行任务，请检查本机配置目录"), nil
+		}
 		a.sessions[id] = &acpSession{meta: meta, loaded: true, settings: m}
 		a.sessionState(a.sessions[id], false)
 		a.mu.Unlock()
@@ -332,7 +380,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		if len(s.turns) == 0 || p["turnId"] != s.turns[len(s.turns)-1]["id"] {
 			return *Err("任务已变化，请刷新"), nil
 		}
-		return RPC{Result: Raw(acpObj{})}, a.wire.send(RPC{Method: "session/cancel", Params: Raw(acpObj{"sessionId": id})})
+		return RPC{Result: Raw(acpObj{})}, a.sessionWire(id).send(RPC{Method: "session/cancel", Params: Raw(acpObj{"sessionId": id})})
 	default:
 		return *Err("agy ACP 尚不支持此操作"), nil
 	}
@@ -369,7 +417,10 @@ func acpPage(rows []acpObj, p acpObj) RPC {
 	return RPC{Result: Raw(acpObj{"data": rows[offset:end], "nextCursor": next})}
 }
 func (a *acpAdapter) prompt(id, text, turnID string) {
-	r, e := a.wire.call(context.Background(), "session/prompt", acpObj{"sessionId": id, "prompt": []acpObj{{"type": "text", "text": text}}})
+	a.mu.Lock()
+	wire := a.sessionWire(id)
+	a.mu.Unlock()
+	r, e := wire.call(context.Background(), "session/prompt", acpObj{"sessionId": id, "prompt": []acpObj{{"type": "text", "text": text}}})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := a.sessions[id]
@@ -385,6 +436,12 @@ func (a *acpAdapter) prompt(id, text, turnID string) {
 		status = "interrupted"
 	}
 	a.finish(s, status)
+	for key, request := range a.approvals {
+		if request.threadID == id && request.turnID == str(s.turns[len(s.turns)-1]["id"]) {
+			delete(a.approvals, key)
+			a.emit("serverRequest/resolved", acpObj{"threadId": id, "requestId": request.id})
+		}
+	}
 	t := s.turns[len(s.turns)-1]
 	if status == "failed" {
 		message := "agy 请求失败，请检查本机登录与网络"
@@ -395,7 +452,8 @@ func (a *acpAdapter) prompt(id, text, turnID string) {
 	}
 	a.emit("turn/completed", acpObj{"threadId": id, "turn": t})
 }
-func (a *acpAdapter) onEvent(r RPC) {
+func (a *acpAdapter) onEvent(r RPC) { a.onWireEvent(a.wire, r) }
+func (a *acpAdapter) onWireEvent(wire *acpWire, r RPC) {
 	var p acpObj
 	json.Unmarshal(r.Params, &p)
 	id := str(p["sessionId"])
@@ -404,23 +462,27 @@ func (a *acpAdapter) onEvent(r RPC) {
 	s := a.sessions[id]
 	if r.Method == "session/request_permission" {
 		if s == nil || len(s.turns) == 0 {
-			_ = a.wire.send(RPC{ID: r.ID, Result: Raw(acpObj{"outcome": acpObj{"outcome": "cancelled"}})})
+			_ = wire.send(RPC{ID: r.ID, Result: Raw(acpObj{"outcome": acpObj{"outcome": "cancelled"}})})
 			return
 		}
 		options := objs(p["options"])
-		a.approvals[string(r.ID)] = acpApproval{r.ID, options}
+		nativeID := r.ID
+		if wire == a.bypassWire && wire != nil {
+			r.ID = Raw("agy-yolo:" + string(r.ID))
+		}
+		a.approvals[string(r.ID)] = acpApproval{wire: wire, nativeID: nativeID, id: r.ID, options: options, threadID: id, turnID: str(s.turns[len(s.turns)-1]["id"])}
 		tool := obj(p["toolCall"])
 		turn := s.turns[len(s.turns)-1]
 		ev := RPC{ID: r.ID, Method: "item/commandExecution/requestApproval", Params: Raw(acpObj{"threadId": id, "turnId": turn["id"], "itemId": tool["toolCallId"], "reason": tool["title"], "command": tool["title"]})}
 		select {
 		case a.client.Events <- ev:
 		default:
-			a.wire.close()
+			a.close()
 		}
 		return
 	}
 	if len(r.ID) > 0 {
-		_ = a.wire.send(RPC{ID: r.ID, Error: &RPCError{Code: -32601, Message: "Unsupported ACP client request"}})
+		_ = wire.send(RPC{ID: r.ID, Error: &RPCError{Code: -32601, Message: "Unsupported ACP client request"}})
 		return
 	}
 	if r.Method != "session/update" || s == nil {
@@ -538,10 +600,11 @@ func (a *acpAdapter) respond(id json.RawMessage, result json.RawMessage) error {
 			}
 		}
 	}
-	if err := a.wire.send(RPC{ID: id, Result: Raw(acpObj{"outcome": outcome})}); err != nil {
+	if err := request.wire.send(RPC{ID: request.nativeID, Result: Raw(acpObj{"outcome": outcome})}); err != nil {
 		return err
 	}
 	delete(a.approvals, string(id))
+	a.emit("serverRequest/resolved", acpObj{"threadId": request.threadID, "requestId": id})
 	return nil
 }
 
