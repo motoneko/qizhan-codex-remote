@@ -833,7 +833,7 @@ function App() {
               await syncPending();
               notify("有一项请求需要你确认");
             }
-            if (m.method === "serverRequest/resolved") {
+            if (m.method === "serverRequest/resolved" && selected.current === device) {
               pendingVersion.current++;
               setPending(old => old.filter(request => request.id !== p.requestId));
               await syncPending();
