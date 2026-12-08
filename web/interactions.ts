@@ -139,3 +139,47 @@ export function answeredQuestions(turns: Obj[]): Set<string> {
     ),
   );
 }
+
+// One instance per device/thread selection. Tool details remain independently
+// lazy; these cursors track only the small conversation projection.
+export class ConversationSync {
+  pages = new Map<string, { after: string | null; cursor: string | null; status: string | null }>();
+  answered = new Set<string>();
+  ready = false;
+  tail: Promise<void> = Promise.resolve();
+
+  sync(
+    turns: Obj[],
+    read: (params: Obj) => Promise<Obj>,
+    current: () => boolean,
+    receive: (turnId: string, items: Obj[]) => void,
+  ): Promise<void> {
+    const run = async () => {
+      if (!current()) return;
+      this.ready = false;
+      // Newest first so answers in later turns are known before old questions.
+      for (const turn of [...turns].reverse()) {
+        const page = this.pages.get(turn.id) || { after: null, cursor: null, status: null };
+        if (page.status === turn.status && turn.status !== "inProgress") continue;
+        do {
+          if (!current()) return;
+          const result = await read({ turnId: turn.id, cursor: page.cursor, after: page.after });
+          if (!current()) return;
+          const items = result.items || [];
+          for (const id of answeredQuestions([{ items }])) this.answered.add(id);
+          receive(turn.id, items);
+          if (result.nextCursor && result.nextCursor === page.cursor)
+            throw new Error("会话同步游标未前进，请重试同步。");
+          page.after = result.after || page.after;
+          page.cursor = result.nextCursor || null;
+          this.pages.set(turn.id, page);
+        } while (page.cursor);
+        page.status = turn.status;
+      }
+      if (current()) this.ready = true;
+    };
+    const job = this.tail.then(run);
+    this.tail = job.catch(() => {});
+    return job;
+  }
+}

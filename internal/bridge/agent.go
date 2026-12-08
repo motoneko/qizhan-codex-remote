@@ -95,11 +95,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	caps := []string{"interactive-settings"}
+	caps := []string{"interactive-settings", "conversation-sync"}
 	if a.cfg.Provider == "agy" {
 		caps = []string{"agy-acp"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.1", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -462,6 +462,9 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	}
 	if rpc.Method == "bridge/questions" {
 		return a.questionHistory(ctx, c, p)
+	}
+	if rpc.Method == "bridge/messages" {
+		return a.conversationHistory(ctx, c, p)
 	}
 	if cwd, ok := p["cwd"].(string); ok && !a.inScope(cwd) {
 		return *Err("项目目录未授权")

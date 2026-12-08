@@ -110,6 +110,7 @@ export function QuestionForm({
 
 export const QuestionActions = createContext<{
   disabled: boolean;
+  checking?: boolean;
   answered: Set<string>;
   respond: (item: Obj, answers: Record<string, string>) => Promise<void>;
 }>({ disabled: true, answered: new Set(), respond: async () => {} });
@@ -125,7 +126,9 @@ export function AsyncQuestions({ item }: { item: Obj }) {
   return (
     <section className="async-questions" aria-label="Codex 提问">
       <strong>{done ? "已回答 Codex 的提问" : "Codex 想听听你的意见"}</strong>
-      {done ? null : (
+      {done ? null : actions.checking ? (
+        <p role="status">正在核对其他客户端的回答状态…</p>
+      ) : (
         <QuestionForm
           questions={item.questions.map((q: Obj, i: number) => ({
             id: String(i),

@@ -91,7 +91,7 @@ func Fail(w http.ResponseWriter, status int, msg string) {
 }
 func Err(msg string) *RPC { return &RPC{Error: &RPCError{-32000, msg}} }
 
-var ReadMethods = map[string]bool{"bridge/state": true, "bridge/questions": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
+var ReadMethods = map[string]bool{"bridge/state": true, "bridge/questions": true, "bridge/messages": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
 var WriteMethods = map[string]bool{"bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
 
 func Allowed(method string) bool { return ReadMethods[method] || WriteMethods[method] }
@@ -108,12 +108,12 @@ func ValidateRPC(r RPC) error {
 			return err
 		}
 	}
-	if r.Method == "bridge/questions" {
+	if r.Method == "bridge/questions" || r.Method == "bridge/messages" {
 		for key, raw := range p {
-			if key != "threadId" && key != "turnId" && key != "cursor" {
+			if key != "threadId" && key != "turnId" && key != "cursor" && !(r.Method == "bridge/messages" && key == "after") {
 				return errors.New("unsupported question history field")
 			}
-			if key == "cursor" && string(raw) == "null" {
+			if (key == "cursor" || key == "after") && string(raw) == "null" {
 				continue
 			}
 			var value string

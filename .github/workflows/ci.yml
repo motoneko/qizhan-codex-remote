@@ -33,6 +33,7 @@ jobs:
           node tests/navigation.mjs
           node tests/agy.mjs
           node tests/workspace.mjs
+          node tests/conversation.mjs
           node tests/performance.mjs
       - uses: actions/upload-artifact@v4
         if: always()

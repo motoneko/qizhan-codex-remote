@@ -7,6 +7,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/motoneko/qizhan-codex-remote/internal/bridge"
 	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -79,7 +82,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		case "thread/loaded/list":
 			result = map[string]any{"data": []string{"fixture-thread"}}
 		case "thread/read", "thread/resume", "thread/start", "thread/fork":
-			result = map[string]any{"thread": s.thread()}
+			thread := s.thread()
+			if p["threadId"] == "outside-scope" {
+				thread["cwd"] = filepath.Dir(s.Root)
+			}
+			result = map[string]any{"thread": thread}
 			if r.Method != "thread/read" {
 				result = map[string]any{"thread": s.thread(), "model": s.model, "reasoningEffort": s.effort, "serviceTier": s.tier}
 			}
@@ -124,10 +131,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 					}
 				}
 			}
-			for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
-				items[i], items[j] = items[j], items[i]
+			if p["sortDirection"] != "asc" {
+				for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+					items[i], items[j] = items[j], items[i]
+				}
 			}
-			result = map[string]any{"data": items}
+			offset := 0
+			if cursor, ok := p["cursor"].(string); ok {
+				offset, _ = strconv.Atoi(strings.TrimPrefix(cursor, "items:"))
+			}
+			if cursor, ok := p["cursor"].(map[string]any); ok {
+				for i, row := range items {
+					if row["item"].(map[string]any)["id"] == cursor["itemId"] {
+						offset = i + 1
+						break
+					}
+				}
+			}
+			if offset > len(items) {
+				offset = len(items)
+			}
+			limit := 30
+			if n, ok := p["limit"].(float64); ok && n > 0 {
+				limit = int(n)
+			}
+			end := offset + limit
+			var next any
+			if end < len(items) {
+				next = fmt.Sprintf("items:%d", end)
+			} else {
+				end = len(items)
+			}
+			result = map[string]any{"data": items[offset:end], "nextCursor": next}
+
 		case "model/list":
 			result = map[string]any{"data": []any{
 				map[string]any{"id": "fixture-model", "model": "fixture-model", "displayName": "Fixture", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "low"}, map[string]string{"reasoningEffort": "high"}}, "serviceTiers": []any{map[string]string{"id": "priority", "name": "Fast"}, map[string]string{"id": "ultrafast", "name": "Ultrafast"}}},
@@ -221,3 +257,7 @@ func (s *Server) complete(requestID json.RawMessage) {
 	s.Broadcast(bridge.RPC{Method: "serverRequest/resolved", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "requestId": requestID})})
 	s.Broadcast(bridge.RPC{Method: "turn/completed", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": tid, "status": "completed"}})})
 }
+
+// SetTurns seeds persisted history without broadcasting events, like a terminal
+// owned by a different app-server connection.
+func (s *Server) SetTurns(turns []map[string]any) { s.mu.Lock(); defer s.mu.Unlock(); s.turns = turns }

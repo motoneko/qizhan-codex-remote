@@ -41,12 +41,7 @@ export function mergeHistory(
                 (item: Obj) =>
                   preferOld ||
                   item.questions?.length ||
-                  (item.type === "userMessage" &&
-                    item.content?.some((c: Obj) =>
-                      c.text
-                        ?.trim()
-                        .startsWith("<send_user_message_question_reply>"),
-                    )) ||
+                  item.type === "userMessage" ||
                   turn.items?.some((next: Obj) => next.id === item.id),
               ),
               turn.items || [],

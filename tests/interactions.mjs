@@ -8,6 +8,7 @@ import {
   questionReply,
   parseReplies,
   answeredQuestions,
+  ConversationSync,
 } from "../web/interactions.ts";
 import {
   turnMessages,
@@ -51,6 +52,58 @@ test("commands use the catalog's canonical model and Fast tier, never invent uns
     validateSettings(models, "model", { serviceTier: "off" }).serviceTier,
     null,
   );
+});
+
+test("conversation recovery crosses tool-only pages, retains WSL answers, resumes after failure and polls incrementally", async () => {
+  const sync = new ConversationSync();
+  const q = { id: "question", type: "agentMessage", questions: [{ title: "Which?" }] };
+  const reply = { id: "reply", type: "userMessage", content: [{ text: questionReply(q, { 0: "WSL" }) }] };
+  const steer = { id: "steer", type: "userMessage", content: [{ text: "补充指令" }] };
+  let fail = true, requests = [], recovered = [];
+  const read = async p => {
+    requests.push(p);
+    if (!p.cursor && !p.after) return { items: [q], nextCursor: "tools", after: "q" };
+    if (p.cursor === "tools") return { items: [], nextCursor: "answer", after: "tool" };
+    if (p.cursor === "answer") {
+      if (fail) { fail = false; throw new Error("offline"); }
+      return { items: [reply, steer], after: "reply" };
+    }
+    return { items: [steer], after: "reply" };
+  };
+  const turns = [{ id: "turn", status: "inProgress" }];
+  const receive = (_, items) => { recovered = mergeHistory([{ id: "turn", items: recovered }], [{ id: "turn", items }])[0].items; };
+  await assert.rejects(sync.sync(turns, read, () => true, receive), /offline/);
+  assert.equal(sync.ready, false);
+  assert.equal(sync.pages.get("turn").cursor, "answer");
+  await sync.sync(turns, read, () => true, receive);
+  assert.equal(sync.ready, true);
+  assert.equal(sync.answered.has('["request_user_input_async","question",0]'), true);
+  await sync.sync(turns, read, () => true, receive);
+  assert.equal(requests.at(-1).after, "reply");
+  assert.equal(requests.at(-1).cursor, null);
+  assert.deepEqual(recovered.map(i => i.id), ["question", "reply", "steer"]);
+  await sync.sync([{ id: "turn", status: "completed" }], read, () => true, receive);
+  const count = requests.length;
+  await sync.sync([{ id: "turn", status: "completed" }], read, () => true, receive);
+  assert.equal(requests.length, count, "completed turns are not rescanned");
+});
+
+test("switching sessions discards late conversation replies", async () => {
+  const sync = new ConversationSync();
+  let current = true, received = false;
+  await sync.sync([{ id: "t", status: "inProgress" }], async () => {
+    current = false;
+    return { items: [{ id: "private-other-thread", type: "userMessage" }] };
+  }, () => current, () => { received = true; });
+  assert.equal(received, false);
+  assert.equal(sync.ready, false);
+  assert.equal(sync.pages.size, 0);
+});
+
+test("native summaries cannot erase supplemental instructions from either client", () => {
+  const users = ["original", "wsl-steering", "web-steering"].map(id => ({ id, type: "userMessage", content: [{ text: id }] }));
+  const next = mergeHistory([{ id: "t", items: users }], [{ id: "t", itemsView: "summary", items: [users[0]] }]);
+  assert.deepEqual(next[0].items.map(i => i.id), users.map(i => i.id));
 });
 test("async question identity roundtrips native envelopes and resolves answers from other clients", () => {
   const item = {
