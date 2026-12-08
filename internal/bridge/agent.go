@@ -30,6 +30,7 @@ type AgentConfig struct {
 	Journal        string   `json:"journal"`
 }
 type Agent struct {
+	workspaces       workspaceTasks
 	cfg              AgentConfig
 	mu               sync.Mutex
 	client           *Client
@@ -95,11 +96,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	caps := []string{"interactive-settings", "conversation-sync", "room-repository", "new-session-full-access"}
+	caps := []string{"interactive-settings", "conversation-sync", "room-repository", "async-review-workspaces", "inline-review-comments", "new-session-full-access"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp", "room-repository", "native-session-presence", "native-session-status", "new-session-full-access"}
+		caps = []string{"agy-acp", "room-repository", "async-review-workspaces", "inline-review-comments", "native-session-presence", "native-session-status", "new-session-full-access"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.3", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.4", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -390,6 +391,9 @@ func (a *Agent) threadAllowed(ctx context.Context, c *Client, id string) bool {
 	return allowed
 }
 func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
+	if rpc.Method == "bridge/workspace/start" || rpc.Method == "bridge/workspace/status" {
+		return a.workspaceOperation(id, rpc, func(ctx context.Context, p map[string]any) RPC { return a.workspaceCall(ctx, p, true) })
+	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	a.cmdMu.Lock()

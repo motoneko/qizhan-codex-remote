@@ -265,6 +265,11 @@ func (a *Agent) repositoryCall(ctx context.Context, method string, p map[string]
 			payload["inner_issue_nums"] = str(p["issue"])
 		}
 		result, e = r.request(ctx, "POST", base+"/pulls", payload)
+	case "review-comment":
+		if method != "bridge/repo/write" {
+			return *Err("需要 PR 写入授权")
+		}
+		result, e = r.publishReviewComment(ctx, p)
 	case "comment":
 		if method != "bridge/repo/write" || number < 1 {
 			return *Err("需要 PR 写入授权")
@@ -279,12 +284,12 @@ func (a *Agent) repositoryCall(ctx context.Context, method string, p map[string]
 		}
 		// An exact marker is kept with the human-approved text for retry reconciliation.
 		result, e = r.request(ctx, "POST", endpoint, map[string]string{"body": body + "\n\n<!-- qizhan:" + marker + " -->"})
-	case "comments":
+	case "comments", "review-comments":
 		if number < 1 {
 			return *Err("PR 编号无效")
 		}
 		endpoint := base + "/pulls/" + n + "/comments"
-		if r.Provider == "github" {
+		if r.Provider == "github" && action == "comments" {
 			endpoint = base + "/issues/" + n + "/comments"
 		}
 		all := []any{}
@@ -435,6 +440,12 @@ func (a *Agent) workspaceCall(ctx context.Context, p map[string]any, write bool)
 		// Only a review workspace is immutable at the locked commit.
 		if err != nil || (role != "develop" && !strings.EqualFold(head, sha)) {
 			return *Err("已有审查目录提交不匹配")
+		}
+		if role != "develop" {
+			status, err := repoCommand(ctx, dir, "git", "status", "--porcelain")
+			if err != nil || status != "" {
+				return *Err("审查目录不完整或有改动，不能用于审查；请重试准备新的目录")
+			}
 		}
 		if role == "develop" {
 			branch, err := repoCommand(ctx, dir, "git", "branch", "--show-current")
