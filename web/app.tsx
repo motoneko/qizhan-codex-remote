@@ -34,6 +34,7 @@ import { PortalNavigation } from "./portal-navigation";
 import { TurnCard } from "./turn-card";
 import { QuestionForm, QuestionActions } from "./questions";
 import {
+  ConversationSync,
   commandHelp,
   parseCommand,
   modelCommand,
@@ -176,6 +177,9 @@ function App() {
  useEffect(()=>{document.title=`${backendName} 遥控台 · 栖站`;},[]);
   const view = useWorkspaceView();
   const [questionPages, setQuestionPages] = useState<Record<string, Obj>>({});
+  const conversation = useRef(new ConversationSync());
+  const [conversationReady, setConversationReady] = useState(false);
+  const conversationTurns = useRef<Obj[]>([]);
   const questionInFlight = useRef(new Set<string>());
   const [modelDialog, setModelDialog] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
@@ -270,6 +274,7 @@ function App() {
   const interactiveSettings = !!d?.device.info.capabilities?.includes(
     "interactive-settings",
   );
+  const conversationSync = !!d?.device.info.capabilities?.includes("conversation-sync");
   const currentModel = findModel(models, thread?.model);
   const tiers = speedTiers(currentModel);
   const fast = fastTier(currentModel);
@@ -282,6 +287,7 @@ function App() {
         ? fast!.id
         : thread.serviceTier || "";
   const answered = answeredQuestions(turns);
+  for (const id of conversation.current.answered) answered.add(id);
   for (const id of answeredLocally[device + ":" + thread?.id] || [])
     answered.add(id);
 
@@ -465,9 +471,7 @@ function App() {
                   ? mergeItems(t.items, items, true)
                   : eventVersion.current !== version
                     ? mergeItems(t.items, items, false, true)
-                    : t.itemsLoaded
-                      ? mergeItems(t.items, items)
-                      : items,
+                    : mergeItems(t.items, items),
                 itemsLoaded: true,
               }
             : t,
@@ -514,6 +518,26 @@ function App() {
       (!itemPages[turnId]?.loaded || itemPages[turnId]?.stale)
     )
       void loadItems(thread.id, turnId);
+  }
+  async function syncConversation(tid: string, loaded: Obj[]) {
+    const sync = conversation.current, epoch = selectionEpoch.current;
+    const current = () => selected.current === device &&
+      threadRef.current?.id === tid && selectionEpoch.current === epoch &&
+      conversation.current === sync;
+    const byID = new Map(conversationTurns.current.map(t => [t.id, t]));
+    for (const t of loaded) byID.set(t.id, t);
+    // Keep every loaded turn in the recovery set, including older pages.
+    conversationTurns.current = [...byID.values()];
+    if (loaded.some(t => !sync.pages.has(t.id))) setConversationReady(false);
+    try {
+      await sync.sync(conversationTurns.current,
+        params => rpc(device, "bridge/messages", { threadId: tid, ...params }),
+        current,
+        (turnId, items) => setTurns(old => old.map(t => t.id === turnId
+          ? { ...t, items: mergeItems(t.items, items) } : t)));
+    } finally {
+      if (current()) setConversationReady(sync.ready);
+    }
   }
   async function loadQuestions(
     tid: string,
@@ -601,8 +625,11 @@ function App() {
       );
       setCursor(res.nextCursor || null);
       const latestTurn = loaded.at(-1);
-      if (latestTurn && (!live || latestTurn.status === "inProgress"))
+      if (conversationSync) await syncConversation(tid, loaded);
+      else if (latestTurn && (!live || latestTurn.status === "inProgress"))
         await loadQuestions(tid, latestTurn.id);
+      if (threadRef.current?.id !== tid || selected.current !== device || seq !== historyRequest.current)
+        return;
       if (!more) {
         // A sync never opens or fetches a collapsed turn. Invalidate its cache
         // so reopening can recover any events missed while offline.
@@ -661,6 +688,9 @@ function App() {
     setOpenTurns({});
     setItemPages({});
     setQuestionPages({});
+    conversation.current = new ConversationSync();
+    conversationTurns.current = [];
+    setConversationReady(false);
     setUsage(null);
     setHistoryError("");
     setSendNotice("");
@@ -732,6 +762,9 @@ function App() {
       setOpenTurns({});
       setItemPages({});
       setQuestionPages({});
+      conversation.current = new ConversationSync();
+      conversationTurns.current = [];
+      setConversationReady(false);
       setUsage(null);
       setHistoryError("");
       setHistoryLoading(false);
@@ -873,6 +906,9 @@ function App() {
           setOpenTurns({});
           setItemPages({});
           setQuestionPages({});
+          conversation.current = new ConversationSync();
+          conversationTurns.current = [];
+          setConversationReady(false);
           setPending([]);
           setThread(null);
           threadRef.current = null;
@@ -1030,6 +1066,16 @@ function App() {
       throw new Error("请先解锁控制，或等待当前操作完成。");
     const id = thread.id,
       scope = device + ":" + id;
+    if (conversationSync) {
+      conversation.current.ready = false;
+      await history(id);
+      if (selected.current !== device || threadRef.current?.id !== id)
+        throw new Error("会话已切换，请在当前会话重新操作。");
+      if (!conversation.current.ready)
+        throw new Error("回答状态尚未同步，请重试同步后再提交。");
+      if (item.questions.every((_: Obj, i: number) => conversation.current.answered.has(questionId(item.id, i))))
+        throw new Error("这条提问已在其他客户端回答，无需重复提交。");
+    }
     const text = questionReply(item, answers);
     const method = active ? "turn/steer" : "turn/start";
     const params = {
@@ -1716,6 +1762,7 @@ function App() {
                 <QuestionActions.Provider
                   value={{
                     disabled: !canWrite,
+                    checking: conversationSync && !conversationReady,
                     answered,
                     respond: answerQuestion,
                   }}

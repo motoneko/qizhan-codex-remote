@@ -167,3 +167,58 @@ func (a *Agent) questionHistory(ctx context.Context, c *Client, params map[strin
 	}
 	return RPC{Result: Raw(map[string]any{"items": items, "nextCursor": page.NextCursor})}
 }
+
+// Walk persisted items forwards, including steering input from other clients.
+// Tool output stays on the host and is never returned to the conversation UI.
+// An item anchor lets subsequent polls read only newly appended items; opaque
+// pagination cursors are used only while catching up with an existing turn.
+func (a *Agent) conversationHistory(ctx context.Context, c *Client, params map[string]any) RPC {
+	request := map[string]any{"threadId": params["threadId"], "turnId": params["turnId"], "limit": 30, "sortDirection": "asc", "deferOutput": map[string]bool{"commandExecution": true, "mcpToolCall": true}}
+	if cursor, ok := params["cursor"].(string); ok && cursor != "" {
+		request["cursor"] = cursor
+	} else if after, ok := params["after"].(string); ok && after != "" {
+		request["cursor"] = map[string]string{"type": "item", "itemId": after}
+	}
+	result, err := c.Call(ctx, "thread/items/list", request)
+	if err != nil {
+		return *Err("会话补充消息读取失败，请重试")
+	}
+	if result.Error != nil {
+		return result
+	}
+	var page struct {
+		Data []struct {
+			TurnID string         `json:"turnId"`
+			Item   map[string]any `json:"item"`
+		} `json:"data"`
+		NextCursor any `json:"nextCursor"`
+	}
+	if json.Unmarshal(result.Result, &page) != nil {
+		return *Err("会话补充消息格式错误")
+	}
+	items := []any{}
+	after, _ := params["after"].(string)
+	previous := after
+	for _, row := range page.Data {
+		if row.TurnID != params["turnId"] {
+			continue
+		}
+		item := row.Item
+		if id, ok := item["id"].(string); ok {
+			previous, after = after, id
+		}
+		if item["type"] == "userMessage" {
+			items = append(items, item)
+		} else if item["type"] == "agentMessage" {
+			if qs, ok := item["questions"].([]any); ok && len(qs) > 0 {
+				items = append(items, item)
+			}
+		}
+	}
+	// Re-read the last item on the next poll: it may still be streaming and
+	// acquire its questions field without a new item ID.
+	if page.NextCursor == nil && len(page.Data) > 0 {
+		after = previous
+	}
+	return RPC{Result: Raw(map[string]any{"items": items, "nextCursor": page.NextCursor, "after": after})}
+}

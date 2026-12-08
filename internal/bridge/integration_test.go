@@ -363,3 +363,62 @@ func TestQuestionRecoveryFiltersNativeHistory(t *testing.T) {
 		t.Fatal("answer omitted from recovery")
 	}
 }
+
+func TestConversationRecoveryPagesWithoutToolOutputOrControlUnlock(t *testing.T) {
+	h := newHarness(t)
+	items := []any{map[string]any{"id": "question", "type": "agentMessage", "questions": []any{map[string]string{"title": "Which?"}}}}
+	for i := 0; i < 70; i++ {
+		items = append(items, map[string]any{"id": "tool-" + strconv.Itoa(i), "type": "commandExecution", "aggregatedOutput": "PRIVATE_TOOL_OUTPUT"})
+	}
+	items = append(items,
+		map[string]any{"id": "reply", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": "<send_user_message_question_reply>[]</send_user_message_question_reply>"}}},
+		map[string]any{"id": "steer", "type": "userMessage", "content": []any{map[string]string{"type": "text", "text": "WSL supplement"}}})
+	h.codex.SetTurns([]map[string]any{{"id": "long", "status": "inProgress", "items": items}})
+	p := map[string]any{"threadId": "fixture-thread", "turnId": "long"}
+	ids := []string{}
+	pages := 0
+	for {
+		r := h.rpc(bridge.Token(), "bridge/messages", p)
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if bytes.Contains(r.Result, []byte("PRIVATE_TOOL_OUTPUT")) {
+			t.Fatal("tool output leaked")
+		}
+		var page struct {
+			Items      []map[string]any
+			NextCursor *string
+			After      string
+		}
+		if err := json.Unmarshal(r.Result, &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			ids = append(ids, item["id"].(string))
+		}
+		pages++
+		if pages > 5 {
+			t.Fatal("unbounded pagination")
+		}
+		p["after"] = page.After
+		if page.NextCursor == nil {
+			delete(p, "cursor")
+			break
+		}
+		p["cursor"] = *page.NextCursor
+	}
+	if strings.Join(ids, ",") != "question,reply,steer" || pages != 3 {
+		t.Fatalf("missing conversation items: %v (%d pages)", ids, pages)
+	}
+	// The last item is reread so an in-flight item can acquire questions later.
+	r := h.rpc(bridge.Token(), "bridge/messages", p)
+	if r.Error != nil || !bytes.Contains(r.Result, []byte("WSL supplement")) || bytes.Contains(r.Result, []byte(`"id":"question"`)) {
+		t.Fatal("incremental item anchor failed", r.Error)
+	}
+	if h.codex.Count("turn/start") != 0 || h.codex.Count("thread/resume") != 0 {
+		t.Fatal("read recovery mutated the user's session")
+	}
+	if r := h.rpc(bridge.Token(), "bridge/messages", map[string]any{"threadId": "outside-scope", "turnId": "long"}); r.Error == nil {
+		t.Fatal("unscoped history accepted")
+	}
+}
