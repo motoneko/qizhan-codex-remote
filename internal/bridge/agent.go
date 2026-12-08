@@ -95,11 +95,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	caps := []string{"interactive-settings", "conversation-sync"}
+	caps := []string{"interactive-settings", "conversation-sync", "room-repository"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp"}
+		caps = []string{"agy-acp", "room-repository"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.4.1", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -420,6 +420,18 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		return cached
 	}
 	if seen != "" {
+		if rpc.Method == "thread/start" || rpc.Method == "bridge/workspace/prepare" {
+			var params map[string]any
+			json.Unmarshal(rpc.Params, &params)
+			if a.inScope(str(params["cwd"])) {
+				if data, err := ReadPrivate(filepath.Join(a.cfg.Journal+".results", Hash(id)+".json")); err == nil {
+					var saved RPC
+					if json.Unmarshal(data, &saved) == nil && saved.Error == nil && len(saved.Result) > 0 {
+						return saved
+					}
+				}
+			}
+		}
 		return *Err("该操作已提交过；请同步会话确认结果，不能重复执行")
 	}
 	if c == nil {
@@ -509,7 +521,11 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	}
 	var out RPC
 	var e error
-	if strings.HasPrefix(rpc.Method, "bridge/queue/") {
+	if strings.HasPrefix(rpc.Method, "bridge/repo/") {
+		out = a.repositoryCall(ctx, rpc.Method, p)
+	} else if strings.HasPrefix(rpc.Method, "bridge/workspace/") {
+		out = a.workspaceCall(ctx, p, rpc.Method == "bridge/workspace/prepare")
+	} else if strings.HasPrefix(rpc.Method, "bridge/queue/") {
 		out = a.queueCommand(ctx, c, id, rpc.Method, p)
 	} else if rpc.Method == "bridge/respond" {
 		out = a.respond(ctx, c, p)
@@ -559,6 +575,16 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		a.captureSettings(rpc.Method, p, &out)
 	}
 	out.ID = nil
+	if out.Error == nil && (rpc.Method == "thread/start" || rpc.Method == "bridge/workspace/prepare") {
+		// Small allocation receipts survive relay/agent restarts. Never persist
+		// user prompts, history, repository credentials or arbitrary tool output.
+		data := Raw(out)
+		if len(data) <= 128<<10 {
+			if err := WritePrivate(filepath.Join(a.cfg.Journal+".results", Hash(id)+".json"), data); err != nil {
+				return *Err("分配已执行，但结果持久化失败；请核对状态")
+			}
+		}
+	}
 	if write {
 		a.mu.Lock()
 		a.cache[id] = out
