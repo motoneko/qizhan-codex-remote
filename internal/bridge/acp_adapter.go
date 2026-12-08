@@ -74,6 +74,7 @@ func ConnectACP(ctx context.Context, binary string) (*Client, error) {
 		w.close()
 		return nil, errors.New("agy ACP handshake failed")
 	}
+	go a.watchRuntime()
 	return c, nil
 }
 func (a *acpAdapter) emit(method string, params any) {

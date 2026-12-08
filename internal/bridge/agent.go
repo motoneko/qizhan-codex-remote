@@ -97,9 +97,9 @@ func (a *Agent) info() Info {
 	defer a.mu.Unlock()
 	caps := []string{"interactive-settings", "conversation-sync", "room-repository"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp", "room-repository", "native-session-presence"}
+		caps = []string{"agy-acp", "room-repository", "native-session-presence", "native-session-status"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.1", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.2", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -445,7 +445,26 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		return a.projectDirectories(ctx, c, p, time.Now())
 	}
 	if rpc.Method == "bridge/project/threads" {
-		return a.projectThreads(p, time.Now())
+		r := a.projectThreads(p, time.Now())
+		if c.acp != nil && r.Error == nil {
+			// Directory snapshots keep pagination stable, but native execution
+			// state must be current when a lazy page is opened.
+			var page acpObj
+			json.Unmarshal(r.Result, &page)
+			c.acp.mu.Lock()
+			for _, row := range objs(page["data"]) {
+				id := str(row["id"])
+				if s := c.acp.sessions[id]; s != nil {
+					c.acp.sessionState(s, agySessionOpen(c.acp.presenceDir, id))
+					for _, field := range []string{"status", "opened", "openSource"} {
+						row[field] = s.meta[field]
+					}
+				}
+			}
+			r.Result = Raw(page)
+			c.acp.mu.Unlock()
+		}
+		return r
 	}
 	if rpc.Method == "bridge/state" {
 		a.mu.Lock()

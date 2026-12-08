@@ -14,7 +14,9 @@ npm package metadata and Go module cache:
 - highlight.js: BSD-3-Clause
 - gorilla/websocket: BSD-2-Clause
 - webpush-go, golang-jwt/jwt: MIT
-- golang.org/x/crypto: BSD-3-Clause
+- golang.org/x/crypto, x/sys and x/exp: BSD-3-Clause
+- modernc.org/sqlite and its pure-Go SQLite dependencies: upstream licenses
+  reproduced in THIRD_PARTY_GO_LICENSES.txt (SQLite core is public domain).
 - Nunito / Noto Sans SC bundled font files: SIL Open Font License 1.1
 
 Release preparation must retain this file, LICENSE, and dependency license
