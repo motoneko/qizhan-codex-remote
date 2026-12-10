@@ -53,6 +53,8 @@ type lease struct {
 	Expires int64
 }
 type State struct {
+	Shares        map[string]SessionShare         `json:"sessionShares,omitempty"`
+	ShareGuests   map[string]ShareGuest           `json:"shareGuests,omitempty"`
 	ControlGrants map[string]grant                `json:"controlGrants,omitempty"`
 	Subscriptions map[string]webpush.Subscription `json:"subscriptions,omitempty"`
 	Devices       map[string]*Device              `json:"devices"`
@@ -93,6 +95,12 @@ func NewRelay(stateFile, origin, gateway, totp, webDir string) (*Relay, error) {
 	}
 	if r.State.ControlGrants == nil {
 		r.State.ControlGrants = map[string]grant{}
+	}
+	if r.State.Shares == nil {
+		r.State.Shares = map[string]SessionShare{}
+	}
+	if r.State.ShareGuests == nil {
+		r.State.ShareGuests = map[string]ShareGuest{}
 	}
 	r.grants = r.State.ControlGrants
 	return r, nil
@@ -205,7 +213,19 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		Fail(w, 403, "请求来源不匹配")
 		return
 	}
+	if strings.HasPrefix(req.URL.Path, "/agy/s/") {
+		r.sharedSession(w, req)
+		return
+	}
+	if session == Hash("agy-share-gateway") {
+		Fail(w, 403, "分享范围无效")
+		return
+	}
 	control := r.control(req, session)
+	if p == "/api/shares" {
+		r.manageShares(w, req, control)
+		return
+	}
 	if p == "/api/session" && req.Method == "GET" {
 		JSON(w, 200, map[string]any{"control": control, "controlExpiresAt": r.controlExpires(req, session), "pushKey": os.Getenv("QIZHAN_VAPID_PUBLIC")})
 		return
@@ -516,52 +536,61 @@ func (r *Relay) agentConnect(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 	}
 }
+
+type relayRequest struct {
+	Device  string `json:"device"`
+	Command string `json:"command"`
+	Tab     string `json:"tab"`
+	RPC     RPC    `json:"rpc"`
+}
+
 func (r *Relay) rpc(w http.ResponseWriter, req *http.Request, control bool) {
-	var in struct {
-		Device  string `json:"device"`
-		Command string `json:"command"`
-		Tab     string `json:"tab"`
-		RPC     RPC    `json:"rpc"`
-	}
-	if Decode(req, &in) != nil || len(in.Command) < 16 || len(in.Command) > 100 || len(in.Tab) < 16 || len(in.Tab) > 100 {
+	var in relayRequest
+	if Decode(req, &in) != nil {
 		Fail(w, 400, "请求标识无效")
 		return
 	}
-	if e := ValidateRPC(in.RPC); e != nil {
-		Fail(w, 400, e.Error())
+	result, status, err := r.dispatch(req.Context(), in, control)
+	if err != nil {
+		Fail(w, status, err.Error())
 		return
+	}
+	JSON(w, 200, result)
+}
+func (r *Relay) dispatch(parent context.Context, in relayRequest, control bool) (*RPC, int, error) {
+
+	if len(in.Command) < 16 || len(in.Command) > 100 || len(in.Tab) < 16 || len(in.Tab) > 100 {
+		return nil, 400, fmt.Errorf("%s", "请求标识无效")
+	}
+	if e := ValidateRPC(in.RPC); e != nil {
+		return nil, 400, fmt.Errorf("%s", e.Error())
 	}
 	write := WriteMethods[in.RPC.Method]
 	if write && !control {
-		Fail(w, 403, "请先解锁远程控制")
-		return
+		return nil, 403, fmt.Errorf("%s", "请先解锁远程控制")
 	}
 	r.mu.Lock()
 	l := r.links[in.Device]
 	if l == nil {
 		r.mu.Unlock()
-		Fail(w, 409, "设备离线")
-		return
+		return nil, 409, fmt.Errorf("%s", "设备离线")
 	}
 	if len(l.pending) >= 8 {
 		r.mu.Unlock()
-		Fail(w, 429, "正在处理的请求过多")
-		return
+		return nil, 429, fmt.Errorf("%s", "正在处理的请求过多")
 	}
 	if write {
 		key := in.Device
 		v := r.leases[key]
 		if v.Expires > r.now().Unix() && v.Tab != in.Tab {
 			r.mu.Unlock()
-			Fail(w, 409, "另一个网页正在控制此设备，请稍后重试")
-			return
+			return nil, 409, fmt.Errorf("%s", "另一个网页正在控制此设备，请稍后重试")
 		}
 		r.leases[key] = lease{in.Tab, r.now().Unix() + 15}
 	}
 	if _, ok := l.pending[in.Command]; ok {
 		r.mu.Unlock()
-		Fail(w, 409, "该请求正在处理中")
-		return
+		return nil, 409, fmt.Errorf("%s", "该请求正在处理中")
 	}
 	ch := make(chan Envelope, 1)
 	l.pending[in.Command] = ch
@@ -569,25 +598,22 @@ func (r *Relay) rpc(w http.ResponseWriter, req *http.Request, control bool) {
 	defer func() { r.mu.Lock(); delete(l.pending, in.Command); r.mu.Unlock() }()
 	if write {
 		if e := r.audit(in.Device, in.RPC.Method, in.Command); e != nil {
-			Fail(w, 500, "无法记录操作审计，已拒绝执行")
-			return
+			return nil, 500, fmt.Errorf("%s", "无法记录操作审计，已拒绝执行")
 		}
 	}
 	if l.socket.Write(Envelope{Kind: "request", ID: in.Command, RPC: &in.RPC}) != nil {
-		Fail(w, 502, "设备连接已断开")
-		return
+		return nil, 502, fmt.Errorf("%s", "设备连接已断开")
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 	select {
 	case result := <-ch:
 		if result.Error != "" {
-			Fail(w, 502, result.Error)
-			return
+			return nil, 502, fmt.Errorf("%s", result.Error)
 		}
-		JSON(w, 200, result.RPC)
+		return result.RPC, 200, nil
 	case <-ctx.Done():
-		Fail(w, 504, "响应超时，请同步会话状态；不要重复提交任务")
+		return nil, 504, fmt.Errorf("响应超时，请同步会话状态；不要重复提交任务")
 	}
 }
 func ReadLimited(resp *http.Response, v any) error {
