@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/motoneko/qizhan-codex-remote/internal/bridge"
 	"github.com/motoneko/qizhan-codex-remote/internal/testcodex"
+	"github.com/motoneko/qizhan-codex-remote/internal/testshare"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -37,8 +38,14 @@ func main() {
 	}
 	r.DownloadDir = "bin/installers"
 	r.State.Devices["fixture-device"] = &bridge.Device{ID: "fixture-device", Name: "本机测试环境", TokenHash: bridge.Hash(strings.Repeat("t", 64))}
+	r.State.Devices[testshare.Device] = &bridge.Device{ID: testshare.Device, Name: "Share fixture", TokenHash: bridge.Hash(testshare.Token), Info: bridge.Info{Provider: "agy"}}
 	rs := httptest.NewServer(r)
 	defer rs.Close()
+	peer, e := testshare.Connect(rs.URL)
+	if e != nil {
+		log.Fatal(e)
+	}
+	defer peer.Close()
 	cs := httptest.NewServer(testcodex.New(dir))
 	defer cs.Close()
 	a, e := bridge.NewAgent(bridge.AgentConfig{Relay: rs.URL, ID: "fixture-device", Token: strings.Repeat("t", 64), Name: "本机测试环境", Endpoint: func() string {
@@ -63,6 +70,15 @@ func main() {
 			return
 		}
 		if req.URL.Path == "/codex/agent/enroll" || req.URL.Path == "/codex/agent/connect" {
+			r.ServeHTTP(w, req)
+			return
+		}
+		if strings.HasPrefix(req.URL.Path, "/agy/s/") {
+			session := bridge.Hash("agy-share-gateway")
+			ts := strconv.FormatInt(time.Now().Unix(), 10)
+			req.Header.Set("X-Qizhan-Time", ts)
+			req.Header.Set("X-Qizhan-Session", session)
+			req.Header.Set("X-Qizhan-Signature", bridge.GatewaySignature(key, ts, session, req.Method, req.URL.RequestURI()))
 			r.ServeHTTP(w, req)
 			return
 		}

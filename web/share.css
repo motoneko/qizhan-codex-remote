@@ -1,0 +1,107 @@
+.share-gate {
+  max-width: 600px;
+  margin: 15vh auto;
+  padding: 24px;
+}
+.share-workspace {
+  max-width: 1440px;
+  margin: 24px auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 48px);
+  background: var(--ai-color-bg-container, #fffaf1);
+  border-radius: 24px;
+  border: 1px solid #b9ad9440;
+}
+.share-workspace h1 {
+  font-size: 24px;
+  margin: 6px 0;
+}
+.share-workspace .conversation-head {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.share-scope {
+  font-size: 13px;
+  color: #77705f;
+}
+.share-timeline {
+  overflow: auto;
+  min-height: 120px;
+  flex: 1;
+  padding: 12px;
+  overscroll-behavior: contain;
+}
+.share-composer {
+  padding-top: 14px;
+  flex-shrink: 0;
+}
+.share-composer textarea {
+  width: 100%;
+  resize: vertical;
+  max-height: 30dvh;
+  font: inherit;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid #b9ad9470;
+  background: transparent;
+  color: inherit;
+}
+.share-composer .row {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.share-full {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  max-width: none;
+  height: 100dvh;
+  border-radius: 0;
+  padding: max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
+}
+.share-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid #b9ad9433;
+}
+.share-created input {
+  width: 100%;
+  font-size: 14px;
+  margin: 12px 0;
+}
+.share-workspace .error {
+  flex-shrink: 0;
+}
+@media (max-width: 700px) {
+  .share-workspace {
+    margin: 0;
+    padding: 12px;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  .share-workspace .conversation-head {
+    gap: 8px;
+  }
+  .share-timeline {
+    padding: 4px;
+  }
+  .share-scope {
+    font-size: 12px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .share-workspace {
+    background: #222521;
+    color: #e6e2d5;
+  }
+  .share-scope {
+    color: #b6b4a8;
+  }
+}

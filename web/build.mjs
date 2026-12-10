@@ -3,7 +3,7 @@ import { mkdir, rm, copyFile, readFile, writeFile } from "node:fs/promises";
 import { gzipSync, brotliCompressSync, constants } from "node:zlib";
 await rm("web/dist", { recursive: true, force: true });
 await mkdir("web/dist/assets", { recursive: true });
-const result = await build({
+const options = {
   entryPoints: ["web/app.tsx"],
   bundle: true,
   minify: true,
@@ -39,7 +39,8 @@ const result = await build({
       },
     },
   ],
-});
+};
+const result = await build(options);
 const [entry, metadata] = Object.entries(result.metafile.outputs).find(
   ([, value]) => value.entryPoint === "web/app.tsx",
 );
@@ -68,3 +69,19 @@ for (const path of Object.keys(result.metafile.outputs)) {
 await writeFile("web/dist/meta.json", JSON.stringify(result.metafile));
 await copyFile("web/service-worker.js", "web/dist/service-worker.js");
 await import("../deploy/licenses.mjs");
+
+const shared = await build({
+  ...options,
+  entryPoints: ["web/share-app.tsx"],
+  outdir: "web/dist/share/assets",
+  publicPath: "",
+  entryNames: "share-[hash]",
+});
+const [guestEntry, guestMeta] = Object.entries(shared.metafile.outputs).find(
+  ([, v]) => v.entryPoint === "web/share-app.tsx",
+);
+const relative = (path) => path.replace("web/dist/share/", "./");
+await writeFile(
+  "web/dist/share/index.html",
+  `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>共享会话</title><link rel="stylesheet" href="${relative(guestMeta.cssBundle)}"><script type="module" src="${relative(guestEntry)}"></script></head><body><div id="root"></div></body></html>`,
+);

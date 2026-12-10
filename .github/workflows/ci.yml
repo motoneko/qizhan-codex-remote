@@ -36,6 +36,7 @@ jobs:
           node tests/conversation.mjs
           node tests/approvals.mjs
           node tests/performance.mjs
+          node tests/shares.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
