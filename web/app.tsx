@@ -1534,7 +1534,6 @@ function App() {
             </div>
           ) : thread ? (
             <>
-              {isAgy && <SessionSharing key={device+thread.id} device={device} thread={thread.id} control={control} online={online} />}
               <div className="conversation-head">
                 <div>
                   <h2>{thread.name || "未命名会话"}</h2>
@@ -1557,6 +1556,15 @@ function App() {
                   </p>
                 </div>
                 <div className="row">
+                  {isAgy && (
+                    <SessionSharing
+                      key={device + thread.id}
+                      device={device}
+                      thread={thread.id}
+                      control={control}
+                      online={online}
+                    />
+                  )}
                   <Button
                     disabled={!canWrite}
                     onClick={() =>
