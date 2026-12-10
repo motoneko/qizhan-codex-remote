@@ -4,7 +4,9 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Match the locally verified Playwright Noble environment; ubuntu-latest
+    # can roll forward before its browser dependency repositories are ready.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
