@@ -107,6 +107,9 @@ func (a *Agent) captureSettings(method string, params map[string]any, out *RPC) 
 	}
 	if method == "thread/resume" || method == "thread/start" || method == "thread/fork" {
 		a.rememberSpeed(id, result)
+		var fields map[string]any
+		json.Unmarshal(out.Result, &fields)
+		a.rememberPermissions(id, fields)
 	}
 	if thread != nil {
 		a.mu.Lock()

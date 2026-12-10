@@ -36,6 +36,8 @@ type Agent struct {
 	client           *Client
 	relay            *Socket
 	pending          map[string]RPC
+	permissionEpoch  map[string]uint64
+	permissions      map[string]map[string]any
 	speeds           map[string]json.RawMessage
 	answeredRequests map[string]bool
 	seen             map[string]string
@@ -96,11 +98,11 @@ func NewAgent(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) info() Info {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	caps := []string{"interactive-settings", "conversation-sync", "room-repository", "async-review-workspaces", "inline-review-comments", "new-session-full-access"}
+	caps := []string{"interactive-settings", "conversation-sync", "room-repository", "async-review-workspaces", "inline-review-comments", "new-session-full-access", "session-controls"}
 	if a.cfg.Provider == "agy" {
-		caps = []string{"agy-acp", "room-repository", "async-review-workspaces", "inline-review-comments", "native-session-presence", "native-session-status", "new-session-full-access"}
+		caps = []string{"agy-acp", "room-repository", "async-review-workspaces", "inline-review-comments", "native-session-presence", "native-session-status", "new-session-full-access", "session-controls"}
 	}
-	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.5.4", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
+	return Info{Provider: a.cfg.Provider, Name: a.cfg.Name, Platform: runtime.GOOS, Version: "0.6.0", Projects: a.cfg.Projects, Ready: a.ready, Diagnostic: a.diagnostic, Capabilities: caps}
 }
 func (a *Agent) inScope(path string) bool {
 	if path == "" {
@@ -194,6 +196,7 @@ func (a *Agent) codexLoop(ctx context.Context) {
 			a.diagnostic = ""
 			a.pending = map[string]RPC{}
 			a.speeds = map[string]json.RawMessage{}
+			a.permissions = map[string]map[string]any{}
 			a.answeredRequests = map[string]bool{}
 			a.mu.Unlock()
 			a.sendInfo()
@@ -222,6 +225,7 @@ func (a *Agent) codexLoop(ctx context.Context) {
 		}
 		a.pending = map[string]RPC{}
 		a.speeds = map[string]json.RawMessage{}
+		a.permissions = map[string]map[string]any{}
 		a.answeredRequests = map[string]bool{}
 		a.mu.Unlock()
 		a.sendInfo()
@@ -281,6 +285,9 @@ func (a *Agent) onEvent(ev RPC) {
 		}
 		if json.Unmarshal(ev.Params, &settings) == nil {
 			a.rememberSpeed(id, settings.Settings)
+			var fields map[string]any
+			json.Unmarshal(Raw(settings.Settings), &fields)
+			a.rememberPermissions(id, fields)
 		}
 	}
 	a.mu.Lock()
@@ -501,11 +508,18 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 		if cwd == "" || !a.inScope(cwd) {
 			return *Err("请选择本机允许的项目目录")
 		}
-		// Fixed local creation policy, not arbitrary browser-controlled config.
-		// Existing threads/resume/turns retain their own native settings.
 		if c.acp == nil {
-			p["approvalPolicy"] = "never"
-			p["sandbox"] = "danger-full-access"
+			mode := str(p["approvalMode"])
+			if mode == "" {
+				mode = "yolo"
+			}
+			approval, sandbox, valid := codexPreset(mode)
+			if !valid {
+				return *Err("此审批模式不适用于 Codex")
+			}
+			p["approvalPolicy"] = approval
+			p["sandbox"] = map[string]string{"dangerFullAccess": "danger-full-access", "readOnly": "read-only", "workspaceWrite": "workspace-write"}[str(sandbox["type"])]
+			delete(p, "approvalMode")
 		}
 	}
 	if rpc.Method == "thread/read" {
@@ -542,7 +556,9 @@ func (a *Agent) Handle(ctx context.Context, id string, rpc RPC) RPC {
 	}
 	var out RPC
 	var e error
-	if strings.HasPrefix(rpc.Method, "bridge/repo/") {
+	if strings.HasPrefix(rpc.Method, "bridge/session/settings/") {
+		out = a.sessionControls(ctx, c, rpc.Method, p)
+	} else if strings.HasPrefix(rpc.Method, "bridge/repo/") {
 		out = a.repositoryCall(ctx, rpc.Method, p)
 	} else if strings.HasPrefix(rpc.Method, "bridge/workspace/") {
 		out = a.workspaceCall(ctx, p, rpc.Method == "bridge/workspace/prepare")

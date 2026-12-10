@@ -1767,3 +1767,20 @@ textarea:focus {
   color: var(--animal-error-color);
   border-color: var(--animal-error-color);
 }
+
+.session-controls { width:100%; min-width:0; margin:8px 0; }
+.session-controls-fields { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+.session-controls-fields > label { display:flex; flex-direction:column; gap:6px; flex:1 1 180px; min-width:0; font-size:14px; }
+.session-controls-fields > button { min-height:44px; }
+.session-controls .muted { font-size:12px; line-height:1.6; margin:8px 0; }
+@media(max-width:600px) { .session-controls-fields > label { flex-basis:100%; } }
+:root[data-portal-theme="dark"] .session-controls [role="combobox"],
+:root[data-portal-theme="dark"] .session-controls [role="listbox"] {
+  background: var(--animal-bg-color-secondary);
+  border-color: var(--animal-border-color);
+  color: var(--animal-text-color);
+}
+:root[data-portal-theme="dark"] .session-controls [role="combobox"] span,
+:root[data-portal-theme="dark"] .session-controls [role="option"] {
+  color: var(--animal-text-color);
+}

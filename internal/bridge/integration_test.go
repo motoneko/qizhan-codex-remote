@@ -422,3 +422,40 @@ func TestConversationRecoveryPagesWithoutToolOutputOrControlUnlock(t *testing.T)
 		t.Fatal("unscoped history accepted")
 	}
 }
+
+func TestSessionControlsRequireUnlockAndEnforceScope(t *testing.T) {
+	h := newHarness(t)
+	params := map[string]any{"threadId": "fixture-thread", "approvalMode": "yolo"}
+	code, _ := h.request("POST", "/api/rpc", map[string]any{"device": "device", "command": bridge.Token(), "tab": "test-tab-controls", "rpc": map[string]any{"method": "bridge/session/settings/update", "params": params}})
+	if code != 403 {
+		t.Fatal("settings accepted without unlock", code)
+	}
+	r := h.rpc(bridge.Token(), "bridge/session/settings/read", map[string]any{"threadId": "fixture-thread"})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if h.codex.Count("thread/resume") != 0 {
+		t.Fatal("reading controls loaded native thread")
+	}
+	code, _ = h.request("POST", "/api/unlock", map[string]string{"code": bridge.TOTP(testSecret, time.Now().Unix()/30)})
+	if code != 200 {
+		t.Fatal(code)
+	}
+	for _, mode := range []string{"yolo", "default", "readonly"} {
+		params["approvalMode"] = mode
+		r = h.rpc(bridge.Token(), "bridge/session/settings/update", params)
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		var result map[string]any
+		json.Unmarshal(r.Result, &result)
+		if result["approvalMode"] != mode {
+			t.Fatal(result)
+		}
+	}
+	params["threadId"] = "outside-scope"
+	before := h.codex.Count("thread/settings/update")
+	if r = h.rpc(bridge.Token(), "bridge/session/settings/update", params); r.Error == nil || h.codex.Count("thread/settings/update") != before {
+		t.Fatal("out of scope settings executed")
+	}
+}
