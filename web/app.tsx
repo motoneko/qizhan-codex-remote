@@ -2234,10 +2234,15 @@ function App() {
             ]}
           />
           <label>新会话审批模式</label>
-          <Select aria-label="新会话审批模式" value={newApprovalMode} onChange={setNewApprovalMode} disabled={!d?.device.info.capabilities?.includes("session-controls")} options={approvalOptions(isAgy)}/>
+          <Select aria-label="新会话审批模式"
+            value={d?.device.info.capabilities?.includes("session-controls") ? newApprovalMode : d?.device.info.capabilities?.includes("new-session-full-access") ? (isAgy?"dangerous":"yolo") : "legacy"}
+            onChange={setNewApprovalMode} disabled={!d?.device.info.capabilities?.includes("session-controls")}
+            options={[...approvalOptions(isAgy),...(!d?.device.info.capabilities?.includes("new-session-full-access")?[{key:"legacy",label:"沿用本机配置 · 未报告策略"}]:[])]}/>
           <p>{d?.device.info.capabilities?.includes("session-controls")
             ? "所选模式只用于新建会话。YOLO / Dangerous 允许直接执行命令和修改文件；模型的问题仍可正常回答。"
-            : "升级连接程序后可选择审批模式；当前设备继续使用原有的新会话策略。"}</p>
+            : d?.device.info.capabilities?.includes("new-session-full-access")
+              ? `新会话默认免审批（${isAgy ? "--dangerously-skip-permissions" : "--yolo"}）。升级连接程序后可选择其他审批模式。`
+              : "升级连接程序后可选择审批模式；当前设备继续使用原有的新会话策略。"}</p>
           <Button
             type="primary"
             disabled={!canWrite || !project}
