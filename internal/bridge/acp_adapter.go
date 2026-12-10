@@ -17,10 +17,10 @@ import (
 
 type acpObj = map[string]any
 type acpSession struct {
-	meta                  acpObj
-	turns                 []acpObj
-	loaded, loading, busy bool
-	settings              acpObj
+	meta                            acpObj
+	turns                           []acpObj
+	loaded, loading, busy, changing bool
+	settings                        acpObj
 }
 type acpApproval struct {
 	wire             *acpWire
@@ -245,7 +245,18 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		return r, nil
 	}
 	if method == "thread/start" {
-		r, e := a.bypassWire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
+		mode := str(p["approvalMode"])
+		if mode == "" {
+			mode = "dangerous"
+		}
+		if mode != "dangerous" && mode != "default" && mode != "accept-edits" && mode != "auto" && mode != "plan" {
+			return *Err("此审批模式不适用于 agy"), nil
+		}
+		wire := a.wire
+		if mode == "dangerous" {
+			wire = a.bypassWire
+		}
+		r, e := wire.call(ctx, "session/new", acpObj{"cwd": p["cwd"], "mcpServers": []any{}})
 		if e != nil || r.Error != nil {
 			return r, e
 		}
@@ -256,13 +267,21 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		}
 		meta := acpObj{"id": id, "cwd": p["cwd"], "name": "新 agy 会话", "updatedAt": time.Now().Unix(), "status": acpObj{"type": "idle"}}
 		a.mu.Lock()
-		if err := a.rememberUnrestricted(id); err != nil {
-			a.mu.Unlock()
-			return *Err("会话已创建，但免审批策略保存失败；未执行任务，请检查本机配置目录"), nil
+		if mode == "dangerous" {
+			if err := a.rememberUnrestricted(id); err != nil {
+				a.mu.Unlock()
+				return *Err("会话已创建，但免审批策略保存失败；未执行任务，请检查本机配置目录"), nil
+			}
 		}
 		a.sessions[id] = &acpSession{meta: meta, loaded: true, settings: m}
 		a.sessionState(a.sessions[id], false)
 		a.mu.Unlock()
+		if mode != "dangerous" && mode != "default" {
+			r, e = a.setNativeOption(ctx, wire, id, "mode", mode)
+			if e != nil || r.Error != nil {
+				return r, e
+			}
+		}
 		return RPC{Result: Raw(acpObj{"thread": meta, "model": obj(m["models"])["currentModelId"]})}, nil
 	}
 	if method == "thread/resume" {
@@ -342,7 +361,7 @@ func (a *acpAdapter) call(ctx context.Context, method string, params any) (RPC, 
 		if !s.loaded {
 			return *Err("请先打开 agy 会话"), nil
 		}
-		if s.busy {
+		if s.busy || s.changing {
 			return *Err("agy 正在执行，请等待或停止当前任务"), nil
 		}
 		if agySessionOpen(a.presenceDir, id) {

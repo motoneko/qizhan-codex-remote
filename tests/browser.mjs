@@ -116,7 +116,7 @@ try {
   // The real catalog includes Fast; an empty/mock catalog misses the crowded mobile layout.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: /模型与推理/ }).click();
-  const mobileSettings = page.getByRole("dialog", { name: "模型、推理与速度" });
+  const mobileSettings = page.getByRole("dialog", { name: "模型、推理与审批" });
   await mobileSettings
     .getByRole("button", { name: "开启 Fast", exact: true })
     .waitFor();

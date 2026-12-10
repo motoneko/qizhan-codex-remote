@@ -91,8 +91,8 @@ func Fail(w http.ResponseWriter, status int, msg string) {
 }
 func Err(msg string) *RPC { return &RPC{Error: &RPCError{-32000, msg}} }
 
-var ReadMethods = map[string]bool{"bridge/repo/read": true, "bridge/workspace/read": true, "bridge/workspace/status": true, "bridge/state": true, "bridge/questions": true, "bridge/messages": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
-var WriteMethods = map[string]bool{"bridge/repo/write": true, "bridge/workspace/prepare": true, "bridge/workspace/start": true, "bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
+var ReadMethods = map[string]bool{"bridge/session/settings/read": true, "bridge/repo/read": true, "bridge/workspace/read": true, "bridge/workspace/status": true, "bridge/state": true, "bridge/questions": true, "bridge/messages": true, "bridge/projects": true, "bridge/project/threads": true, "thread/list": true, "thread/loaded/list": true, "thread/read": true, "thread/turns/list": true, "thread/items/list": true, "thread/turns/items/list": true, "model/list": true}
+var WriteMethods = map[string]bool{"bridge/session/settings/update": true, "bridge/repo/write": true, "bridge/workspace/prepare": true, "bridge/workspace/start": true, "bridge/queue/add": true, "bridge/queue/remove": true, "thread/start": true, "thread/resume": true, "thread/fork": true, "thread/name/set": true, "thread/archive": true, "thread/unarchive": true, "thread/unsubscribe": true, "turn/start": true, "turn/steer": true, "turn/interrupt": true, "bridge/respond": true, "thread/settings/update": true, "turn/settings/update": true, "thread/compact/start": true}
 
 func Allowed(method string) bool { return ReadMethods[method] || WriteMethods[method] }
 func ValidateRPC(r RPC) error {
@@ -102,6 +102,17 @@ func ValidateRPC(r RPC) error {
 	var p map[string]json.RawMessage
 	if json.Unmarshal(r.Params, &p) != nil || p == nil {
 		return errors.New("invalid parameters")
+	}
+	if strings.HasPrefix(r.Method, "bridge/session/settings/") {
+		if err := validateSessionControls(r.Method, p); err != nil {
+			return err
+		}
+	}
+	if raw, ok := p["approvalMode"]; ok {
+		var mode string
+		if (r.Method != "thread/start" && r.Method != "bridge/session/settings/update") || json.Unmarshal(raw, &mode) != nil || !validApprovalMode(mode) {
+			return errors.New("invalid approval mode")
+		}
 	}
 	if r.Method == "thread/settings/update" || r.Method == "turn/settings/update" || r.Method == "thread/compact/start" {
 		if err := validateInteractiveParams(r.Method, p); err != nil {

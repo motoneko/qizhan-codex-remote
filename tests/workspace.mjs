@@ -665,7 +665,7 @@ try {
     "mobile send action remains visible without scrolling the composer",
   );
   await p.getByRole("button", { name: /模型与推理/ }).click();
-  const modelSheet = p.getByRole("dialog", { name: "模型、推理与速度" });
+  const modelSheet = p.getByRole("dialog", { name: "模型、推理与审批" });
   await modelSheet
     .getByRole("combobox", { name: "推理强度", exact: true })
     .waitFor();

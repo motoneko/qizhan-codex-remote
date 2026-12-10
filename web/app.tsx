@@ -1,4 +1,5 @@
 import {Approval} from "./approval";
+import {SessionControls, approvalOptions} from "./session-controls";
 import {SessionSharing} from "./session-sharing";
 import {isAgy, backendName} from "./backend";
 import {AgySetup} from "./agy-setup";
@@ -67,6 +68,7 @@ function App() {
   const [conversationReady, setConversationReady] = useState(false);
   const conversationTurns = useRef<Obj[]>([]);
   const questionInFlight = useRef(new Set<string>());
+  const [newApprovalMode,setNewApprovalMode]=useState(isAgy?"dangerous":"yolo");
   const [modelDialog, setModelDialog] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [answeredLocally, setAnsweredLocally] = useState<
@@ -1077,6 +1079,7 @@ function App() {
   async function createThread() {
     const r = await rpc(device, "thread/start", {
       cwd: project,
+      ...(d?.device.info.capabilities?.includes("session-controls")?{approvalMode:newApprovalMode}:{}),
       ...(!isAgy && model ? { model } : {}),
     });
     setNewChat(false);
@@ -1085,9 +1088,11 @@ function App() {
   }
   function renderModelControls() {
     if (!thread) return null;
-    if(isAgy) return <p className="muted">agy 保留本机模型和权限设置。可输入原生斜杠命令；执行中发送的指令会排队。Fast 是 Codex 功能，不适用于 agy。</p>;
+    const sessionControls=<SessionControls key={device+thread.id} device={device} thread={thread.id} agy={isAgy} enabled={!!d?.device.info.capabilities?.includes("session-controls")} online={online} canWrite={canWrite} active={!!active || (thread.status?.type||thread.status)==="active"}/>;
+    if(isAgy) return sessionControls;
     return (
       <>
+        {sessionControls}
         <div className="model-controls" aria-label="会话模型设置">
           <label>
             模型
@@ -2228,9 +2233,16 @@ function App() {
               })),
             ]}
           />
-          <p>{d?.device.info.capabilities?.includes("new-session-full-access")
-            ? `新会话默认免审批（${isAgy ? "--dangerously-skip-permissions" : "--yolo"}）。模型提出的问题仍可在对话中回答。`
-            : "此设备仍沿用本机权限配置；升级连接程序后，新会话默认免审批。"}</p>
+          <label>新会话审批模式</label>
+          <Select aria-label="新会话审批模式"
+            value={d?.device.info.capabilities?.includes("session-controls") ? newApprovalMode : d?.device.info.capabilities?.includes("new-session-full-access") ? (isAgy?"dangerous":"yolo") : "legacy"}
+            onChange={setNewApprovalMode} disabled={!d?.device.info.capabilities?.includes("session-controls")}
+            options={[...approvalOptions(isAgy),...(!d?.device.info.capabilities?.includes("new-session-full-access")?[{key:"legacy",label:"沿用本机配置 · 未报告策略"}]:[])]}/>
+          <p>{d?.device.info.capabilities?.includes("session-controls")
+            ? "所选模式只用于新建会话。YOLO / Dangerous 允许直接执行命令和修改文件；模型的问题仍可正常回答。"
+            : d?.device.info.capabilities?.includes("new-session-full-access")
+              ? `新会话默认免审批（${isAgy ? "--dangerously-skip-permissions" : "--yolo"}）。升级连接程序后可选择其他审批模式。`
+              : "升级连接程序后可选择审批模式；当前设备继续使用原有的新会话策略。"}</p>
           <Button
             type="primary"
             disabled={!canWrite || !project}
@@ -2243,7 +2255,7 @@ function App() {
       <Modal
         typewriter={false}
         open={modelDialog}
-        title="模型、推理与速度"
+        title="模型、推理与审批"
         onClose={() => setModelDialog(false)}
         footer={<Button onClick={() => setModelDialog(false)}>完成</Button>}
       >

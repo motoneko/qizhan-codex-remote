@@ -115,7 +115,7 @@ func TestSharedSessionPasswordScopeAndRevocation(t *testing.T) {
 		code, data, _ := call("POST", base+"api/rpc", map[string]any{"device": "forged-device", "command": bridge.Token(), "tab": "guest-tab-000000000000", "rpc": map[string]any{"method": method, "params": params}}, guest, g)
 		return code, data
 	}
-	for _, method := range []string{"thread/list", "thread/start", "thread/fork", "bridge/projects", "bridge/repo/write", "bridge/workspace/start", "thread/archive"} {
+	for _, method := range []string{"bridge/session/settings/read", "bridge/session/settings/update", "thread/list", "thread/start", "thread/fork", "bridge/projects", "bridge/repo/write", "bridge/workspace/start", "thread/archive"} {
 		if code, _ := rpc(method, map[string]any{"threadId": testshare.Thread}); code != 403 {
 			t.Fatal("unsupported method", method, code)
 		}

@@ -15,19 +15,21 @@ import (
 )
 
 type Server struct {
-	Root    string
-	mu      sync.Mutex
-	clients map[*bridge.Socket]bool
-	turns   []map[string]any
-	Calls   map[string]int
-	next    int
-	model   string
-	effort  string
-	tier    any
+	Root     string
+	mu       sync.Mutex
+	clients  map[*bridge.Socket]bool
+	turns    []map[string]any
+	Calls    map[string]int
+	next     int
+	model    string
+	effort   string
+	tier     any
+	approval string
+	sandbox  map[string]any
 }
 
 func New(root string) *Server {
-	return &Server{model: "fixture-model", effort: "low", Root: root, clients: map[*bridge.Socket]bool{}, Calls: map[string]int{}, turns: []map[string]any{{"id": "turn-history", "status": "completed", "items": []any{map[string]any{"id": "history", "type": "agentMessage", "text": "## 本机测试会话\n\n张量 $X \\in \\mathbb{R}^{L \\times d}$。\n\n```python\nprint('hello')\n```\n\n<script>window.xss=true</script>"}}}}}
+	return &Server{approval: "on-request", sandbox: map[string]any{"type": "workspaceWrite", "networkAccess": false, "writableRoots": []any{}}, model: "fixture-model", effort: "low", Root: root, clients: map[*bridge.Socket]bool{}, Calls: map[string]int{}, turns: []map[string]any{{"id": "turn-history", "status": "completed", "items": []any{map[string]any{"id": "history", "type": "agentMessage", "text": "## 本机测试会话\n\n张量 $X \\in \\mathbb{R}^{L \\times d}$。\n\n```python\nprint('hello')\n```\n\n<script>window.xss=true</script>"}}}}}
 }
 func (s *Server) thread() map[string]any {
 	return map[string]any{"updatedAt": time.Now().Unix(), "id": "fixture-thread", "name": "协议集成测试", "cwd": s.Root, "status": map[string]string{"type": "idle"}, "modelProvider": "fixture", "model": s.model, "reasoningEffort": s.effort, "gitInfo": map[string]string{"branch": "test"}}
@@ -88,7 +90,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			result = map[string]any{"thread": thread}
 			if r.Method != "thread/read" {
-				result = map[string]any{"thread": s.thread(), "model": s.model, "reasoningEffort": s.effort, "serviceTier": s.tier}
+				result = map[string]any{"thread": s.thread(), "model": s.model, "reasoningEffort": s.effort, "serviceTier": s.tier, "approvalPolicy": s.approval, "sandbox": s.sandbox}
 			}
 		case "thread/turns/list":
 			ts := []map[string]any{}
@@ -170,6 +172,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				map[string]any{"id": "standard-model", "model": "standard-model", "displayName": "Standard", "defaultReasoningEffort": "low", "supportedReasoningEfforts": []any{map[string]string{"reasoningEffort": "low"}}, "serviceTiers": []any{}},
 			}}
 		case "thread/settings/update":
+			if v, ok := p["approvalPolicy"].(string); ok {
+				s.approval = v
+			}
+			if v, ok := p["sandboxPolicy"].(map[string]any); ok {
+				s.sandbox = v
+			}
 			if v, ok := p["model"].(string); ok {
 				s.model = v
 			}
@@ -200,7 +208,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		var settingsEvent bridge.RPC
 		if r.Method == "thread/settings/update" {
-			settingsEvent = bridge.RPC{Method: "thread/settings/updated", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "threadSettings": map[string]any{"model": s.model, "effort": s.effort, "serviceTier": s.tier}})}
+			settingsEvent = bridge.RPC{Method: "thread/settings/updated", Params: bridge.Raw(map[string]any{"threadId": "fixture-thread", "threadSettings": map[string]any{"model": s.model, "effort": s.effort, "serviceTier": s.tier, "approvalPolicy": s.approval, "sandbox": s.sandbox}})}
 		}
 		b := bridge.Raw(result)
 		s.mu.Unlock()
